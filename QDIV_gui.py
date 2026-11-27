@@ -22,6 +22,7 @@ import os
 import random
 import threading
 import plotly.graph_objects as go
+import matplotlib.pyplot as plt
 
 ######################################################################
 # GUI iniitialisation
@@ -307,78 +308,57 @@ def create_phs_figure(PHS_data, counts_per_second, total_counts, projection=Fals
 
     return fig
 
-def create_single_tube_image_figure(IM_data, tube, log=False):
+def create_single_tube_image_figure(IM_data, tube):
 
-    data = IM_data[int(tube)-1, :]
-
-    if log:
-        data = np.log1p(data)
+    tube_index = int(tube)-1
 
     fig = go.Figure()
 
     fig.add_trace(
         go.Scatter(
-            x=np.arange(len(data)),
-            y=data,
+            x=np.arange(IM_data.shape[1]),
+            y=IM_data[tube_index, :],
             mode='lines',
             name=f'Tube {int(tube)}'
         )
     )
 
     fig.update_layout(
+        title='Counts',
         xaxis_title='Tube length (a.u.)',
-        yaxis_title='Counts',
-        title=f'Tube {int(tube)}'
+        yaxis_title='Counts'
     )
 
     return fig
 
-def create_single_tube_phs_figure(PHS_data, PHS_A_data, PHS_B_data, tube, log=False):
+def create_single_tube_phs_figure(PHS_data, PHS_A_data, PHS_B_data, tube):
 
     tube_index = int(tube)-1
 
-    total = PHS_data[tube_index, :]
-    channel_A = PHS_A_data[tube_index, :]
-    channel_B = PHS_B_data[tube_index, :]
-
-    if log:
-        total = np.log1p(total)
-        channel_A = np.log1p(channel_A)
-        channel_B = np.log1p(channel_B)
-
     fig = go.Figure()
 
-    fig.add_trace(
-        go.Scatter(
-            x=np.arange(len(total)),
-            y=total,
-            mode='lines',
-            name='Total'
-        )
-    )
+    fig.add_trace(go.Scatter(
+        y=PHS_data[tube_index, :],
+        mode='lines',
+        name='Ch A + Ch B'
+    ))
 
-    fig.add_trace(
-        go.Scatter(
-            x=np.arange(len(channel_A)),
-            y=channel_A,
-            mode='lines',
-            name='A'
-        )
-    )
+    fig.add_trace(go.Scatter(
+        y=PHS_A_data[tube_index, :],
+        mode='lines',
+        name='Ch A'
+    ))
 
-    fig.add_trace(
-        go.Scatter(
-            x=np.arange(len(channel_B)),
-            y=channel_B,
-            mode='lines',
-            name='B'
-        )
-    )
+    fig.add_trace(go.Scatter(
+        y=PHS_B_data[tube_index, :],
+        mode='lines',
+        name='Ch B'
+    ))
 
     fig.update_layout(
+        title='Pulse Height Spectra',
         xaxis_title='Bins',
-        yaxis_title='Counts',
-        title=f'Tube {int(tube)}'
+        yaxis_title='Counts'
     )
 
     return fig
@@ -447,24 +427,25 @@ def update_acquisition_figures():
             ACQ_PROJ.set_visibility(False)
             ACQ_FIG1.update()      
         case 'Single tube':
-
-            ACQ_FIG2.figure = create_single_tube_image_figure(
-                IM_snapshot,
-                tube_number.value,
-                log=log_checkbox.value
-            )
-
-            ACQ_FIG3.figure = create_single_tube_phs_figure(
-                PHS_snapshot,
-                PHS_A_snapshot,
-                PHS_B_snapshot,
-                tube_number.value,
-                log=log_checkbox.value
+            ACQ_FIG2.push(
+                range(config.nb_of_pixels_per_tube),
+                [IM_snapshot[int(tube_number.value-1), :]]
             )
 
             ACQ_FIG1.set_visibility(False)
-            ACQ_FIG2.update()
+
+            ACQ_FIG3.push(
+                range(config.nb_of_bins_in_spectrum),
+                [
+                    PHS_snapshot[int(tube_number.value-1), :],
+                    PHS_A_snapshot[int(tube_number.value-1), :],
+                    PHS_B_snapshot[int(tube_number.value-1), :]
+                ]
+            )
+
             ACQ_FIG3.update()
+            ACQ_FIG2.update()
+            ACQ_FIG1.update()
         case 'Pulse height vs position':
 
             ACQ_FIG1.figure = create_ph_vs_position_figure(
@@ -1013,7 +994,7 @@ class noise_ToggleButton(ui.button):
                 self._state = not self._state
                 self.set_visibility(1)
             self.update()
-            self.enable
+            self.enable()
         else :
             #self.set_visibility(0)
             self._state = not self._state
@@ -1052,7 +1033,7 @@ class acqToggleButton(ui.button):
                 self._state = not self._state
                 self.set_visibility(1)
             self.update()
-            self.enable
+            self.enable()
         else :
             #self.set_visibility(0)
             self._state = not self._state
