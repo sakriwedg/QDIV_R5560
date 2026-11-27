@@ -57,6 +57,10 @@ list.append(CSPEC_module)
 CSPEC_det=detector('CSPEC detector',32*12,3500.0,25.0)
 list.append(CSPEC_det)
 
+PSD_16=detector('PSD 16',16,3500.0,25.0)
+PSD_16.SN=1
+list.append(PSD_16)
+
 # Function showing the list of detectors available
 def show():
     print("List of detectors available in the GUI")

@@ -21,6 +21,7 @@ import math
 import os
 import random
 import threading
+import plotly.graph_objects as go
 
 ######################################################################
 # GUI iniitialisation
@@ -241,6 +242,168 @@ def stop_data_reader_thread():
 def purge_buffers(nb_of_reads=20):
     [read_data() for n in range(nb_of_reads)]
 
+
+def create_image_figure(IM_data, counts_per_second, total_counts):
+
+    if log_checkbox.value:
+        IM_data = np.log(IM_data)
+
+    fig = px.imshow(
+        IM_data,
+        aspect=config.det.aspect_ratio,
+        labels=dict(x="X channel", y="Y channel", color="Counts")
+    )
+
+    fig.update_layout(
+        title={'text': counts_per_second + ' ; ' + total_counts, 'x': 0.5}
+    )
+    fig.update_xaxes(title='Tube length (a.u.)')
+    fig.update_yaxes(title='Tube number')
+
+    return fig
+
+def create_phs_figure(PHS_data, counts_per_second, total_counts, projection=False):
+
+    if log_checkbox.value:
+        PHS_data = np.log(PHS_data)
+
+    if not projection:
+
+        fig = px.imshow(
+            PHS_data,
+            aspect=config.det.aspect_ratio,
+            labels=dict(
+                x="X channel",
+                y="Y channel",
+                color="Counts"
+            )
+        )
+
+        fig.update_layout(
+            title={'text': counts_per_second + ' ; ' + total_counts, 'x': 0.5}
+        )
+        fig.update_xaxes(title='Bins')
+        fig.update_yaxes(title='Tube number')
+
+    else:
+
+        fig = go.Figure()
+
+        for i, row in enumerate(PHS_data):
+            fig.add_trace(
+                go.Scatter(
+                    x=np.arange(len(row)),
+                    y=row,
+                    mode='lines',
+                    name=f'Tube {i+1}'
+                )
+            )
+
+        fig.update_layout(
+            title={'text': counts_per_second + ' ; ' + total_counts, 'x': 0.5},
+            xaxis_title='Bins',
+            yaxis_title='Counts'
+        )
+
+    return fig
+
+def create_single_tube_image_figure(IM_data, tube, log=False):
+
+    data = IM_data[int(tube)-1, :]
+
+    if log:
+        data = np.log1p(data)
+
+    fig = go.Figure()
+
+    fig.add_trace(
+        go.Scatter(
+            x=np.arange(len(data)),
+            y=data,
+            mode='lines',
+            name=f'Tube {int(tube)}'
+        )
+    )
+
+    fig.update_layout(
+        xaxis_title='Tube length (a.u.)',
+        yaxis_title='Counts',
+        title=f'Tube {int(tube)}'
+    )
+
+    return fig
+
+def create_single_tube_phs_figure(PHS_data, PHS_A_data, PHS_B_data, tube, log=False):
+
+    tube_index = int(tube)-1
+
+    total = PHS_data[tube_index, :]
+    channel_A = PHS_A_data[tube_index, :]
+    channel_B = PHS_B_data[tube_index, :]
+
+    if log:
+        total = np.log1p(total)
+        channel_A = np.log1p(channel_A)
+        channel_B = np.log1p(channel_B)
+
+    fig = go.Figure()
+
+    fig.add_trace(
+        go.Scatter(
+            x=np.arange(len(total)),
+            y=total,
+            mode='lines',
+            name='Total'
+        )
+    )
+
+    fig.add_trace(
+        go.Scatter(
+            x=np.arange(len(channel_A)),
+            y=channel_A,
+            mode='lines',
+            name='A'
+        )
+    )
+
+    fig.add_trace(
+        go.Scatter(
+            x=np.arange(len(channel_B)),
+            y=channel_B,
+            mode='lines',
+            name='B'
+        )
+    )
+
+    fig.update_layout(
+        xaxis_title='Bins',
+        yaxis_title='Counts',
+        title=f'Tube {int(tube)}'
+    )
+
+    return fig
+
+def create_ph_vs_position_figure(data, counts_per_second, total_counts):
+
+    fig = px.imshow(
+        data,
+        aspect=config.det.aspect_ratio,
+        labels=dict(
+            x="X channel",
+            y="Y channel",
+            color="Counts"
+        )
+    )
+
+    fig.update_layout(
+        title={'text': counts_per_second + ' ; ' + total_counts, 'x': 0.5}
+    )
+
+    fig.update_xaxes(title='Tube length [a.u.]')
+    fig.update_yaxes(title='Counts')
+
+    return fig
+
 def update_acquisition_figures():
     global IM,PHS,PHS_A,PHS_B,COUNTS,LIST_DATA,ELAPSED_TIME,PH_VS_POSITION
     # Snapshot of the histograms being filled by the read-out thread : the figures are then
@@ -259,64 +422,59 @@ def update_acquisition_figures():
             PHS_fig=PHS_snapshot
             PH_vs_position_fig=PH_VS_POSITION_snapshot
         case True:
-            IM_fig=np.log(IM_snapshot)
-            PHS_fig=np.log(PHS_snapshot)
-            PH_vs_position_fig=np.log(PH_VS_POSITION_snapshot)
+            IM_fig=np.log1p(IM_snapshot)
+            PHS_fig=np.log1p(PHS_snapshot)
+            PH_vs_position_fig=np.log1p(PH_VS_POSITION_snapshot)
 
     counts_per_second = f"{float(COUNTS_snapshot/ELAPSED_TIME):.2f} counts/s"
     total_counts = f"{int(COUNTS_snapshot)} counts"
 
     match acq_fig_selec_toggle.value:
         case 'Image':
-            ACQ_FIG1.figure=px.imshow(IM_fig,aspect=config.det.aspect_ratio,labels=dict(x="X channel", y="Y channel", color="Counts"))
-            ACQ_FIG1.figure.update_layout(title={'text':counts_per_second + ' ; '   + total_counts,'x': 0.5})
-            ACQ_FIG1.figure.update_xaxes(title='Tube length (a.u.)')
-            ACQ_FIG1.figure.update_yaxes(title='Tube number')
+            ACQ_FIG1.figure = create_image_figure(IM_fig, counts_per_second, total_counts)
             ACQ_FIG1.set_visibility(True)
             ACQ_FIG1.update()
         case 'Pulse Height Spectra':
-            match projection_checkbox.value:
-                case False:
-                    #print("NO PROJ")
-                    ACQ_PROJ.set_visibility(False)
-                    ACQ_FIG1.set_visibility(True)
-                    ACQ_FIG1.figure=px.imshow(PHS_fig,aspect=config.det.aspect_ratio,labels=dict(x="X channel", y="Y channel", color="Counts"))
-                    ACQ_FIG1.figure.update_layout(title={'text':counts_per_second + ' ; ' + total_counts,'x': 0.5})
-                    ACQ_FIG1.figure.update_xaxes(title='Bins')
-                    ACQ_FIG1.figure.update_yaxes(title='Tube number')
-                    #ACQ_FIG1.classes('w-full justify-center no-wrap')
-                case True:
-                    print(" PROJ")
-                    ACQ_FIG1.set_visibility(False)
-                    ACQ_PROJ.set_visibility(True)
-                    ax = ACQ_PROJ.figure.gca()
-                    for i, row in enumerate(PHS_snapshot):
-                        ax.plot(row)
-                    ax.tick_params(axis='x', labelsize=6) 
-                    ax.tick_params(axis='y', labelsize=6)
-                    ax.set_xlabel("Bins",fontsize=5)
-                    ax.set_ylabel("Counts", fontsize=5)
-                    #if acq_fig_selec_toggle.value:
-                    #     ax.update(yaxis_type="log")
-            ACQ_PROJ.update()
-            ACQ_FIG1.update()
+
+            ACQ_FIG1.figure = create_phs_figure(
+                PHS_fig,
+                counts_per_second,
+                total_counts,
+                projection=projection_checkbox.value
+            )
+
+            ACQ_FIG1.set_visibility(True)
+            ACQ_PROJ.set_visibility(False)
+            ACQ_FIG1.update()      
         case 'Single tube':
-            ACQ_FIG2.push(range(config.nb_of_pixels_per_tube),[IM_snapshot[int(tube_number.value-1),:]])
+
+            ACQ_FIG2.figure = create_single_tube_image_figure(
+                IM_snapshot,
+                tube_number.value,
+                log=log_checkbox.value
+            )
+
+            ACQ_FIG3.figure = create_single_tube_phs_figure(
+                PHS_snapshot,
+                PHS_A_snapshot,
+                PHS_B_snapshot,
+                tube_number.value,
+                log=log_checkbox.value
+            )
+
             ACQ_FIG1.set_visibility(False)
-            ACQ_FIG3.push(range(config.nb_of_bins_in_spectrum),[PHS_snapshot[int(tube_number.value-1),:],PHS_A_snapshot[int(tube_number.value-1),:],PHS_B_snapshot[int(tube_number.value-1),:]])
-            # if acq_fig_selec_toggle.value:
-            #     ACQ_FIG2.fig.update(yaxis_type="log")
-            #     ACQ_FIG3.fig.update(yaxis_type="log")
-            #TODO : log for 1D plots
-            ACQ_FIG3.update()
             ACQ_FIG2.update()
-            ACQ_FIG1.update()
+            ACQ_FIG3.update()
         case 'Pulse height vs position':
-            ACQ_FIG1.figure=px.imshow(PH_vs_position_fig,aspect=config.det.aspect_ratio,labels=dict(x="X channel", y="Y channel", color="Counts"))
-            ACQ_FIG1.figure.update_layout(title={'text':counts_per_second + ' ; ' + total_counts,'x': 0.5})
-            ACQ_FIG1.figure.update_xaxes(title='Tube length [a.u.]')
-            ACQ_FIG1.figure.update_yaxes(title='Counts')
-            ACQ_FIG1.update()           
+
+            ACQ_FIG1.figure = create_ph_vs_position_figure(
+                PH_vs_position_fig,
+                counts_per_second,
+                total_counts
+            )
+
+            ACQ_FIG1.set_visibility(True)
+            ACQ_FIG1.update()         
 
 def save_acquisition_files():
             fullPath=path.value+'/'+subpath.value
@@ -335,27 +493,53 @@ def save_acquisition_files():
             dataFile=fullPath+'/'+'PH_vs_position'+'_'+str("%05d" % fileIndex)+'.txt'
             np.savetxt(dataFile, PH_VS_POSITION , fmt='%i')
 
-            acq_fig_selec_toggle.value='Image'
-            update_acquisition_figures()
-            dataFile=fullPath+'/'+'image'+'_'+str("%05d" % fileIndex)+'.pdf'
-            ACQ_FIG1.figure.write_image(dataFile)  
-            acq_fig_selec_toggle.value='Pulse Height Spectra'
-            update_acquisition_figures()
-            dataFile=fullPath+'/'+'PHS'+'_'+str("%05d" % fileIndex)+'.pdf'
-            ACQ_FIG1.figure.write_image(dataFile) 
-            acq_fig_selec_toggle.value='Pulse height vs position'
-            update_acquisition_figures()
-            dataFile=fullPath+'/'+'PH_vs_position'+'_'+str("%05d" % fileIndex)+'.pdf'
-            ACQ_FIG1.figure.write_image(dataFile) 
+            # Generate PDF figures independently of the GUI
 
+            with DATA_LOCK:
+                IM_snapshot = IM.copy()
+                PHS_snapshot = PHS.copy()
+                PH_VS_POSITION_snapshot = PH_VS_POSITION.copy()
+                COUNTS_snapshot = COUNTS
+
+            counts_per_second = f"{float(COUNTS_snapshot/ELAPSED_TIME):.2f} counts/s"
+            total_counts = f"{int(COUNTS_snapshot)} counts"
+
+            # Image
+            fig = create_image_figure(
+                IM_snapshot,
+                counts_per_second,
+                total_counts
+            )
+            dataFile = fullPath + '/' + f'image_{fileIndex:05d}.pdf'
+            fig.write_image(dataFile)
+
+            # Pulse Height Spectra
+            fig = create_phs_figure(
+                PHS_snapshot,
+                counts_per_second,
+                total_counts,
+                projection=False
+            )
+            dataFile = fullPath + '/' + f'PHS_{fileIndex:05d}.pdf'
+            fig.write_image(dataFile)
+
+            # Pulse height vs position
+            fig = create_ph_vs_position_figure(
+                PH_VS_POSITION_snapshot,
+                counts_per_second,
+                total_counts
+            )
+            dataFile = fullPath + '/' + f'PH_vs_position_{fileIndex:05d}.pdf'
+            fig.write_image(dataFile)
+
+            # Save list data
             if list_saving_checkbox.value:
-                dataFile=fullPath+'/'+'list_data'+'_'+str("%05d" % fileIndex)+'.txt'
+                dataFile = fullPath + '/' + f'list_data_{fileIndex:05d}.txt'
+
                 if len(LIST_DATA) >= 1:
                     np.savetxt(dataFile, np.array(LIST_DATA), fmt=['%.9f', '%i', '%i', '%i'])
                 else:
-                    np.savetxt(dataFile,[])
-
-            ui.notification("Plots saved in .txt and .pdf formats",timeout=1)
+                    np.savetxt(dataFile, [])
 
             if config.chatty:
                 print('### Traces saved in : ' + dataFile)
@@ -405,6 +589,7 @@ async def start_acquisition():
             if plots_saving_checkbox.value and startToggleButton._state:
                 check_data_folder(path.value+subpath.value )
                 save_acquisition_files()
+                ui.notify("Plots saved in .txt and .pdf formats", timeout=1)
 
     else:
         pass
@@ -481,6 +666,7 @@ def save_traces(combined_array):
     )
 
     np.savetxt(dataFile, combined_array, fmt='%i')
+    print("dodo saving traces to:", dataFile)
 
     if config.chatty:
         print('### Traces saved in: ' + dataFile)
@@ -505,6 +691,7 @@ def update_scope_traces():
         if TRACES_TO_SAVE_COUNTER<number_of_traces_input.value+1:
             combined_array = np.column_stack((analog_traces[0], analog_traces[1],analog_traces[2], analog_traces[3]))
             save_traces(combined_array)
+            print("dodo saved traces of size:", combined_array.shape )
             ui.notify("Saving traces", timeout=0.1)
         else:
             traces_autosave_checkbox.value=False
@@ -831,10 +1018,10 @@ class noise_ToggleButton(ui.button):
             #self.set_visibility(0)
             self._state = not self._state
             self.update()
-            self.disable
+            self.disable()
             await asyncio.sleep(1)
             #self.set_visibility(1)
-            self.enable
+            self.enable()
             #self.update()  
         #time.sleep(2)
 
@@ -870,10 +1057,10 @@ class acqToggleButton(ui.button):
             #self.set_visibility(0)
             self._state = not self._state
             self.update()
-            self.disable
+            self.disable()
             await asyncio.sleep(1)
             #self.set_visibility(1)
-            self.enable
+            self.enable()
             #self.update()  
         #time.sleep(2)
 
