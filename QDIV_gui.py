@@ -22,6 +22,39 @@ import os
 import random
 import threading
 
+import psutil
+
+import logging
+from logging.handlers import RotatingFileHandler
+
+######################################################################
+# Logging configuration
+######################################################################
+os.makedirs("logs", exist_ok=True)
+logger = logging.getLogger("QDIV")
+logger.setLevel(logging.INFO)
+
+formatter = logging.Formatter(
+    "%(asctime)s | %(levelname)-8s | %(message)s",
+    datefmt="%Y-%m-%d %H:%M:%S"
+)
+
+# Log to file (maximum 5 MB, keep 5 backup files)
+file_handler = RotatingFileHandler(
+    "logs/DAQ.log",
+    maxBytes=5_000_000,
+    backupCount=5,
+    encoding="utf-8"
+)
+file_handler.setFormatter(formatter)
+
+# Also log to the terminal
+console_handler = logging.StreamHandler()
+console_handler.setFormatter(formatter)
+
+logger.addHandler(file_handler)
+logger.addHandler(console_handler)
+
 ######################################################################
 # GUI iniitialisation
 ######################################################################
@@ -125,6 +158,20 @@ def check_data_folder(path):
             os.makedirs(path)
             print('Directory ' + path + ' created')
 
+# Function to log the current system status (RAM usage)
+def log_system_status():
+    process = psutil.Process(os.getpid())
+
+    process_memory = process.memory_info().rss / 1024**2
+    system_memory = psutil.virtual_memory()
+
+    logger.info(
+        "System status | Process RAM: %.1f MB | "
+        "System RAM: %.1f%% used | Available: %.1f GB",
+        process_memory,
+        system_memory.percent,
+        system_memory.available / 1024**3
+    )
 ######################################################################
 # Data acquisition
 ######################################################################
@@ -363,7 +410,7 @@ def save_acquisition_files():
 
 async def start_acquisition():
     global IM,PHS,PHS_A,PHS_B,COUNTS,LIST_DATA,ELAPSED_TIME,GAIN_MAP,LIST_SAVING_ENABLED
-    print("Acquisition started")
+    logger.info("Acquisition started")
     ui.update()
 
     registers_table_update()
@@ -377,7 +424,17 @@ async def start_acquisition():
     notif = ui.notification(timeout=None,spinner=True,position="bottom-left")
     nIm=0
     if startToggleButton._state:
+        last_status_log = time.monotonic()
         while nIm < (np.int32(repetitions.value)) and startToggleButton._state==1 and DATA_READER_ERROR is None:
+            logger.info(
+                "Starting repetition %d/%d",
+                nIm + 1,
+                np.int32(repetitions.value)
+            )
+            if time.monotonic() - last_status_log >= 300:
+                log_system_status()
+                last_status_log = time.monotonic()
+            
             frameNb = 1
             reset_acquisition_variables()
             LIST_SAVING_ENABLED=list_saving_checkbox.value
@@ -400,12 +457,28 @@ async def start_acquisition():
             await run.io_bound(stop_data_reader_thread)
             stop_time=digitizer.stop_data_read_out()
             await run.io_bound(purge_buffers)
-            ELAPSED_TIME=stop_time-start_time
+            ELAPSED_TIME = stop_time - start_time
+
+            # Log DAQ result BEFORE updating the GUI
+            logger.info(
+                "Repetition %d/%d finished | elapsed time: %.2f s | counts: %d",
+                nIm + 1,
+                np.int32(repetitions.value),
+                ELAPSED_TIME,
+                COUNTS
+            )
+
             update_acquisition_figures()
-            nIm=nIm+1
+            nIm = nIm + 1
+
             if plots_saving_checkbox.value and startToggleButton._state:
-                check_data_folder(path.value+subpath.value )
+                logger.info("Saving files for repetition %d", nIm)
+
+                check_data_folder(path.value + subpath.value)
+
                 save_acquisition_files()
+
+                logger.info("Files saved successfully for repetition %d", nIm)
 
     else:
         pass
