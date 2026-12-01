@@ -63,6 +63,7 @@ class debug_mode_digitizer:
         self.filter_output_bit_depth=16
         self.mV_per_ADU=self.ADC_input_range*1000/2**self.ADC_bit_depth
         self.custom_packet_buffer_size=1024
+        self.sampling_rate=1/self.ADC_sampling_freq
     
     def set_registers(self,registers_table):
         pass
@@ -450,6 +451,13 @@ def push_traces_line_plots(time_axis,analog_traces,digital_traces):
         mean_val_ch2.value=np.mean(analog_traces[1])*digitizer.mV_per_ADU-digitizer.ADC_input_range*1000/2
         mean_val_ch3.value=np.mean(analog_traces[2])
         mean_val_ch4.value=np.mean(analog_traces[3])
+
+    if stats_or_spectra_toggle.value=='Noise spectrum':
+        # Compute and display noise spectrum for each analog channel
+        for i, trace in enumerate(analog_traces[:4]):
+            freqs = np.fft.rfftfreq(len(trace), d=1.0/digitizer.sampling_rate)
+            spectrum = np.abs(np.fft.rfft(trace))**2
+            noise_spectrum_line_plots[i].push(freqs, [spectrum])
 
     RMS_TABLE.append([rms_val_ch1.value,rms_val_ch2.value,rms_val_ch3.value,rms_val_ch4.value])
     OFFSET_TABLE.append([mean_val_ch1.value,mean_val_ch2.value,mean_val_ch3.value,mean_val_ch4.value])
@@ -1077,11 +1085,14 @@ with ui.tab_panels(tabs,value='a').classes('w-full'):
             
             #with ui.column().classes('w-3/8 justify-center no-wrap'): 
             with ui.column().classes(' no-wrap items-center justify-center'): 
-                stats_or_spectra_toggle = ui.toggle(['Filter input/output','Digital signals','Statistics', 'A+B pulse height spectrum'], value='Filter input/output').classes('justify-center no-wrap')
+                stats_or_spectra_toggle = ui.toggle(['Filter input/output','Digital signals','Statistics', 'A+B pulse height spectrum', 'Noise spectrum'], value='Filter input/output').classes('justify-center no-wrap')
                 
                 with ui.row().classes('w-full no-wrap'):
 
                     with ui.column().classes('w-full no-wrap items-center justify-center'):
+
+                        noise_spectrum_line_plots = [None]*4
+
 
                         analog_input_line_plot = ui.line_plot(n=2, limit=digitizer.custom_packet_buffer_size,update_every=config.GUI_refresh_period)\
                             .with_legend(['Ch A', 'Ch B'], loc='upper right', ncol=1)
@@ -1100,6 +1111,27 @@ with ui.tab_panels(tabs,value='a').classes('w-full'):
                                 html.b('Offset [mV]')
                                 mean_val_ch1=ui.number(label='Channel A input :', value=0.0, format='%.2f').classes('w-full')
                                 mean_val_ch2=ui.number(label='Channel B input :', value=0.0, format='%.2f').classes('w-full')
+
+    
+
+                        with ui.row().classes('no-wrap items-center justify-center').bind_visibility_from(stats_or_spectra_toggle, 'value', lambda v: 'Noise spectrum' in v):
+
+                            with ui.column().classes('w-1/2 no-wrap items-center justify-center'): 
+
+                                noise_spectrum_line_plots[0] = ui.line_plot(n=1, limit=digitizer.custom_packet_buffer_size, update_every=config.GUI_refresh_period) \
+                                    .with_legend(['Filter trigger', 'Scope over thresh.','Gate','Energy ready'], loc='upper right', ncol=1).bind_visibility_from(stats_or_spectra_toggle, 'value', lambda v: 'Noise spectrum' in v)
+                                noise_spectrum_line_plots[0].fig.suptitle("Noise spectrum")
+                                noise_spectrum_line_plots[0].fig.supxlabel("Micro-seconds")
+                                noise_spectrum_line_plots[0].fig.supylabel("0/1")
+
+                            
+                            with ui.column().classes('w-1/2 no-wrap items-center justify-center'): 
+
+                                noise_spectrum_line_plots[1] = ui.line_plot(n=1, limit=digitizer.custom_packet_buffer_size, update_every=config.GUI_refresh_period) \
+                                    .with_legend(['Filter trigger', 'Scope over thresh.','Gate','Energy ready'], loc='upper right', ncol=1).bind_visibility_from(stats_or_spectra_toggle, 'value', lambda v: 'Noise spectrum' in v)
+                                noise_spectrum_line_plots[1].fig.suptitle("Noise spectrum")
+                                noise_spectrum_line_plots[1].fig.supxlabel("Micro-seconds")
+                                noise_spectrum_line_plots[1].fig.supylabel("0/1")  
 
                     with ui.column().classes('w-full no-wrap items-center justify-center'):
 
@@ -1136,6 +1168,27 @@ with ui.tab_panels(tabs,value='a').classes('w-full'):
                         spectra_plot.fig.suptitle(" Pulse height spectrum (Tube "+str(tube_number.value)+ ')')
                         spectra_plot.fig.supxlabel("ADU")
                         spectra_plot.fig.supylabel("Bins")
+
+                        with ui.row().classes('no-wrap items-center justify-center').bind_visibility_from(stats_or_spectra_toggle, 'value', lambda v: 'Noise spectrum' in v):
+                            
+
+
+                            with ui.column().classes('w-1/2 no-wrap items-center justify-center'): 
+
+                                noise_spectrum_line_plots[2] = ui.line_plot(n=1, limit=digitizer.custom_packet_buffer_size, update_every=config.GUI_refresh_period) \
+                                    .with_legend(['Filter trigger', 'Scope over thresh.','Gate','Energy ready'], loc='upper right', ncol=1).bind_visibility_from(stats_or_spectra_toggle, 'value', lambda v: 'Noise spectrum' in v)
+                                noise_spectrum_line_plots[2].fig.suptitle("Noise spectrum")
+                                noise_spectrum_line_plots[2].fig.supxlabel("Micro-seconds")
+                                noise_spectrum_line_plots[2].fig.supylabel("0/1")
+
+
+                            with ui.column().classes('w-1/2 no-wrap items-center justify-center'): 
+
+                                noise_spectrum_line_plots[3] = ui.line_plot(n=1, limit=digitizer.custom_packet_buffer_size, update_every=config.GUI_refresh_period) \
+                                    .with_legend(['Filter trigger', 'Scope over thresh.','Gate','Energy ready'], loc='upper right', ncol=1).bind_visibility_from(stats_or_spectra_toggle, 'value', lambda v: 'Noise spectrum' in v)
+                                noise_spectrum_line_plots[3].fig.suptitle("Noise spectrum")
+                                noise_spectrum_line_plots[3].fig.supxlabel("Micro-seconds")
+                                noise_spectrum_line_plots[3].fig.supylabel("0/1")
 
                 
     # GUI menu "Electronic noise"
