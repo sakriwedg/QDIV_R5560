@@ -360,6 +360,9 @@ async def start_acquisition():
     return
 
 async def live_mode():
+    if not live_mode_switch.value and startToggleButton._state:
+        await startToggleButton.toggle()
+
     while live_mode_switch.value:
         acq_Trigger_Thresh.set_visibility(False)
         startToggleButton.set_visibility(False)
@@ -466,6 +469,7 @@ async def update_scope_traces():
 
     else:
         push_traces_line_plots(analog_time_axis,analog_traces,digital_traces)
+        update_scope_notification('Traces updated', UI_TIMER_REFRESH_PERIOD)
     
     if traces_autosave_checkbox.value:
         TRACES_TO_SAVE_COUNTER=TRACES_TO_SAVE_COUNTER+1 
@@ -1011,6 +1015,22 @@ with ui.row().classes('w-full no-wrap'):
 
 # GUI tab selection
     with ui.row().classes('justify-end'):
+        async def on_tab_change(event):
+            if event.previous_value == 'a' and event.value != 'a':
+                live_mode_switch.value = False
+                if startToggleButton._state:
+                    await startToggleButton.toggle()
+
+            if event.previous_value == 'o' and event.value != 'o' and SCOPE_NOTIFICATION is not None:
+                SCOPE_NOTIFICATION.dismiss()
+
+            if event.value == 'o':
+                scope_switch.value = True
+                line_updates.activate()
+            else:
+                scope_switch.value = False
+                line_updates.deactivate()
+
         with ui.tabs() as tabs:
             ui.tab('a', label='Acquisition', icon='image')
             #ui.tab('s', label='Spectrum', icon='filter')
@@ -1125,11 +1145,12 @@ with ui.tab_panels(tabs,value='a').classes('w-full'):
                  
                 line_updates = ui.timer(UI_TIMER_REFRESH_PERIOD, update_scope_traces, active=False)
                 scope_switch = ui.switch('Run / Stop',on_change=lambda:digitizer.reset_pulse_height_spectrum(tube_number.value)).bind_value_to(line_updates,'active')
+                tabs.on_value_change(on_tab_change)
                 ui.label('Scope trigger threshold [mV]')
                 #scope_threshold_slider = ui.slider(min=0, max=2**16, value=14000)
-                scope_threshold_slider = ui.slider(min=-1000, max=1000, value=-500)
+                scope_threshold_slider = ui.slider(min=-1000, max=1000, value=50, step=1)
                 ui.label().bind_text_from(scope_threshold_slider, 'value')
-                scope_trigger_mode=ui.select(label='Scope trigger mode',options=["disabled", "self", "analog", "ext", "digital" ], value="analog").classes('w-full')
+                scope_trigger_mode=ui.select(label='Scope trigger mode',options=["disabled", "self", "analog", "ext", "digital" ], value="self").classes('w-full')
                 #scope_trigger_edge=ui.select(label='Scoppe trigger edge',options=["Rising", "Falling" ], value="Rising").classes('w-full')
                 scope_trig_ch_button =  ui.select(label='Scope trigger channel',options=["Channel A","Channel B"], value="Channel A").classes('w-full')
                 scope_tube_number=ui.number(label='Tube number', min=1,max=config.det.nb_of_tubes,value=1, format='%d').classes('w-full').bind_value(tube_number)
