@@ -381,14 +381,128 @@ async def live_mode():
 # Oscilloscope
 ######################################################################
 
+def create_scope_line_figure(x, series, series_names, title, x_title, y_title):
+    data = {'x': x}
+    for name, values in zip(series_names, series):
+        data[name] = values
+    figure = px.line(
+        data,
+        x='x',
+        y=series_names,
+        labels={'x': x_title, 'value': y_title, 'variable': 'Channel'},
+    )
+    figure.update_layout(title={'text': title, 'x': 0.5})
+    return figure
+
+
+def update_scope_plot(plot, x, series, title, x_title, y_title):
+    for trace, values in zip(plot.figure.data, series):
+        trace.x = x
+        trace.y = values
+    plot.figure.update_layout(
+        title={'text': title, 'x': 0.5},
+        xaxis_title=x_title,
+        yaxis_title=y_title,
+    )
+    plot.update()
+
+
+def update_scope_axis_range(plot, axis, min_input, max_input):
+    minimum = min_input.value
+    maximum = max_input.value
+    if minimum is not None and maximum is not None and minimum >= maximum:
+        ui.notify(f'{axis.upper()} minimum must be less than maximum', type='warning')
+        return
+
+    axis_name = f'{axis}axis'
+    if minimum is None or maximum is None:
+        plot.figure.update_layout(**{axis_name: {'autorange': True}})
+    else:
+        plot.figure.update_layout(**{axis_name: {'range': [minimum, maximum], 'autorange': False}})
+    plot.update()
+
+
+def update_scope_spectra():
+    if not ANALOG_MAX_LIST:
+        return
+    if phs_min_vin.value >= phs_max_vin.value:
+        ui.notify('Input spectrum minimum must be less than maximum', type='warning')
+        return
+    if phs_min_vout.value >= phs_max_vout.value:
+        ui.notify('Output spectrum minimum must be less than maximum', type='warning')
+        return
+
+    analog_maxima = np.asarray(ANALOG_MAX_LIST)
+    phs0, bins = np.histogram(
+        analog_maxima[:, 0],
+        range=(phs_min_vin.value, phs_max_vin.value),
+        bins=512,
+    )
+    phs1, _ = np.histogram(
+        analog_maxima[:, 1],
+        range=(phs_min_vin.value, phs_max_vin.value),
+        bins=512,
+    )
+    update_scope_plot(
+        spectra_plot_vin,
+        bins[:-1],
+        [phs0, phs1],
+        "Filter input pulse height spectrum (Tube "+str(tube_number.value)+')',
+        "ADU",
+        "Counts",
+    )
+
+    phs2, bins = np.histogram(
+        analog_maxima[:, 2],
+        range=(phs_min_vout.value, phs_max_vout.value),
+        bins=512,
+    )
+    phs3, _ = np.histogram(
+        analog_maxima[:, 3],
+        range=(phs_min_vout.value, phs_max_vout.value),
+        bins=512,
+    )
+    update_scope_plot(
+        spectra_plot_vout,
+        bins[:-1],
+        [phs2, phs3],
+        "Filter output pulse height spectrum (Tube "+str(tube_number.value)+')',
+        "ADU",
+        "Counts",
+    )
+
+
 def push_traces_line_plots(time_axis,analog_traces,digital_traces):
     global RMS_TABLE, OFFSET_TABLE
-    analog_input_line_plot.push(time_axis, [analog_traces[0]*digitizer.mV_per_ADU-digitizer.ADC_input_range*1000/2, analog_traces[1]*digitizer.mV_per_ADU-digitizer.ADC_input_range*1000/2])
-    analog_output_line_plot.push(time_axis, [analog_traces[2], analog_traces[3]])
-    analog_output_line_plot.fig.suptitle("Filter output signals (Tube "+str(tube_number.value)+ ')')
+    update_scope_plot(
+        analog_input_line_plot,
+        time_axis,
+        [
+            analog_traces[0]*digitizer.mV_per_ADU-digitizer.ADC_input_range*1000/2,
+            analog_traces[1]*digitizer.mV_per_ADU-digitizer.ADC_input_range*1000/2,
+        ],
+        "Filter input signals (Tube "+str(tube_number.value)+')',
+        "Micro-seconds",
+        "mV",
+    )
+    update_scope_plot(
+        analog_output_line_plot,
+        time_axis,
+        [analog_traces[2], analog_traces[3]],
+        "Filter output signals (Tube "+str(tube_number.value)+')',
+        "Micro-seconds",
+        "ADU",
+    )
     
     if stats_or_spectra_toggle.value=='Digital signals':
-        digital_line_plot.push(time_axis, [digital_traces[0], digital_traces[1],digital_traces[2], digital_traces[3]])
+        update_scope_plot(
+            digital_line_plot,
+            time_axis,
+            [digital_traces[0], digital_traces[1], digital_traces[2], digital_traces[3]],
+            "Digital signals",
+            "Micro-seconds",
+            "0/1",
+        )
 
     if stats_or_spectra_toggle.value=='Statistics':
         rms_val_ch1.value=(round(np.std(analog_traces[0]),2))*digitizer.mV_per_ADU
@@ -501,32 +615,8 @@ async def update_scope_traces():
             spectra_plot.push(bins, [phs])
 
     
-    # Handle spectrum calculation
     if stats_or_spectra_toggle.value == 'Pulse height spectra':
-        if ANALOG_MAX_LIST:
-            #print(np.array(ANALOG_MAX_LIST[:,0]))
-           #if inv_spectra_switch_vin:
-                #print(np.shape(ANALOG_MAX_LIST))
-                #print(np.array(ANALOG_MAX_LIST))
-                #phs0,bins = np.histogram(ANALOG_MAX_LIST[:,0],range=(0,2**digitizer.ADC_bit_depth),bins=500)
-                #phs1,bins = np.histogram(ANALOG_MAX_LIST[:,1],range=(0,2**digitizer.ADC_bit_depth),bins=500)
-            phs0,bins = np.histogram(np.array(ANALOG_MAX_LIST)[:,0],range=(phs_min_vin.value,phs_max_vin.value),bins=512)
-            phs1,bins = np.histogram(np.array(ANALOG_MAX_LIST)[:,1],range=(phs_min_vin.value,phs_max_vin.value),bins=512)
-            #else:
-            #    phs0,bins = np.histogram(np.array(ANALOG_MAX_LIST)[:,0],range=(phs_min_vin.value,phs_max_vin.value),bins=512)
-            #    phs1,bins = np.histogram(np.array(ANALOG_MAX_LIST)[:,1],range=(phs_min_vin.value,phs_max_vin.value),bins=512)
-            
-            
-            
-            spectra_plot_vin.push(bins[:-1], [phs0,phs1])
-            #spectra_plot_vin.fig.axes[0].set_xlim(0,100)
-
-            phs2,bins = np.histogram(np.array(ANALOG_MAX_LIST)[:,2],range=(phs_min_vout.value,phs_max_vout.value),bins=512)
-            phs3,bins = np.histogram(np.array(ANALOG_MAX_LIST)[:,3],range=(phs_min_vout.value,phs_max_vout.value),bins=512)
-            spectra_plot_vout.push(bins[:-1], [phs2,phs3])
-            #print(np.array(ANALOG_MAX_LIST)[:,3])
-            #spectra_plot_vout.fig.axes[0].set_xlim(0,100)
-            ui.update()
+        update_scope_spectra()
 
 
 ######################################################################
@@ -594,6 +684,12 @@ def fig_noise_and_offset_layout_vout(fig_noise_and_offset):
                 borderwidth=1
             )
         )
+
+def reset_spectra():
+    global ANALOG_MAX_LIST,ANALOG_MIN_LIST
+    #ANALOG_MAX_LIST=np.empty((0,4))
+    ANALOG_MAX_LIST=[]
+    ANALOG_MIN_LIST=[]
 
 def update_fig_noise_and_offset(fig_noise_vin,fig_noise_vout,fig_offset_vin,fig_offset_vout):
     match noise_or_offset_toggle.value:
@@ -1248,11 +1344,60 @@ with ui.tab_panels(tabs,value='a').classes('w-full'):
 
                     with ui.column().classes('w-full no-wrap items-center justify-center'):
 
-                        analog_input_line_plot = ui.line_plot(n=2, limit=digitizer.custom_packet_buffer_size,update_every=config.GUI_refresh_period)\
-                            .with_legend(['Ch A', 'Ch B'], loc='upper right', ncol=1)
-                        analog_input_line_plot.fig.suptitle("Filter input signals (Tube "+str(tube_number.value)+ ')')
-                        analog_input_line_plot.fig.supxlabel("Micro-seconds")
-                        analog_input_line_plot.fig.supylabel("mV")
+                        scope_plot_initial_time = 1E6 * np.arange(digitizer.custom_packet_buffer_size) / digitizer.ADC_sampling_freq
+                        scope_plot_initial_values = np.zeros_like(scope_plot_initial_time)
+                        analog_input_line_plot = ui.plotly(create_scope_line_figure(
+                            scope_plot_initial_time,
+                            [scope_plot_initial_values, scope_plot_initial_values],
+                            ['Ch A', 'Ch B'],
+                            "Filter input signals (Tube "+str(tube_number.value)+')',
+                            "Micro-seconds",
+                            "mV",
+                        )).classes('w-full')
+
+                        with ui.dialog() as filter_input_axis_dialog, ui.card().classes('w-80'):
+                            ui.label('Filter input axis limits')
+                            with ui.row().classes('w-full no-wrap'):
+                                filter_input_x_min = ui.number(
+                                    label='X min',
+                                    value=None,
+                                    format='%.2f',
+                                    on_change=lambda: update_scope_axis_range(
+                                        analog_input_line_plot, 'x', filter_input_x_min, filter_input_x_max
+                                    ),
+                                ).classes('w-1/2').props('dense')
+                                filter_input_x_max = ui.number(
+                                    label='X max',
+                                    value=None,
+                                    format='%.2f',
+                                    on_change=lambda: update_scope_axis_range(
+                                        analog_input_line_plot, 'x', filter_input_x_min, filter_input_x_max
+                                    ),
+                                ).classes('w-1/2').props('dense')
+                            with ui.row().classes('w-full no-wrap'):
+                                filter_input_y_min = ui.number(
+                                    label='Y min',
+                                    value=None,
+                                    format='%.2f',
+                                    on_change=lambda: update_scope_axis_range(
+                                        analog_input_line_plot, 'y', filter_input_y_min, filter_input_y_max
+                                    ),
+                                ).classes('w-1/2').props('dense')
+                                filter_input_y_max = ui.number(
+                                    label='Y max',
+                                    value=None,
+                                    format='%.2f',
+                                    on_change=lambda: update_scope_axis_range(
+                                        analog_input_line_plot, 'y', filter_input_y_min, filter_input_y_max
+                                    ),
+                                ).classes('w-1/2').props('dense')
+                            with ui.row().classes('w-full justify-end'):
+                                ui.button('Close', on_click=filter_input_axis_dialog.close).props('flat')
+                        ui.button(
+                            'Axis limits',
+                            icon='tune',
+                            on_click=filter_input_axis_dialog.open,
+                        ).props('dense outline')
 
                         with ui.row().classes('no-wrap items-center justify-center').bind_visibility_from(stats_or_spectra_toggle, 'value', lambda v: 'Statistics' in v):
                             
@@ -1269,26 +1414,111 @@ with ui.tab_panels(tabs,value='a').classes('w-full'):
 
                         inv_spectra_switch_vin=ui.switch('PHS of inverted filter input',on_change=lambda:reset_spectra()).bind_visibility_from(stats_or_spectra_toggle, 'value', lambda v: 'Pulse height spectra' in v)
                         
-                        spectra_plot_vin = ui.line_plot(n=2, limit=digitizer.custom_packet_buffer_size,update_every=config.GUI_refresh_period)\
-                            .with_legend(['Ch A','Ch B']).classes('w-full justify-center no-wrap').bind_visibility_from(stats_or_spectra_toggle, 'value', lambda v: 'Pulse height spectra' in v)
+                        scope_spectrum_bins = np.arange(512)
+                        scope_spectrum_initial_values = np.zeros_like(scope_spectrum_bins)
+                        spectra_plot_vin = ui.plotly(create_scope_line_figure(
+                            scope_spectrum_bins,
+                            [scope_spectrum_initial_values, scope_spectrum_initial_values],
+                            ['Ch A', 'Ch B'],
+                            "Filter input pulse height spectrum (Tube "+str(tube_number.value)+')',
+                            "ADU",
+                            "Counts",
+                        )).classes('w-full justify-center no-wrap').bind_visibility_from(stats_or_spectra_toggle, 'value', lambda v: 'Pulse height spectra' in v)
 
-                        spectra_plot_vin.fig.suptitle("Filter input pulse height spectrum (Tube "+str(tube_number.value)+ ')')
-                        spectra_plot_vin.fig.supxlabel("ADU")
-                        spectra_plot_vin.fig.supylabel("Bins")
-
-                        with ui.row().classes('no-wrap items-center justify-center').bind_visibility_from(stats_or_spectra_toggle, 'value', lambda v:  'Pulse height spectra' in v):
-                            #with ui.column().classes('w-1/2 no-wrap items-center justify-center'):
-                            phs_min_vin = ui.number(label='Vin min', value=10, format='%d').classes('w-1/2')
-                            phs_max_vin = ui.number(label='Vin max', value=2**digitizer.ADC_bit_depth, format='%d').classes('w-1/2')
-                        #phs_bin_vin=  ui.number(label='Vin bin', value=500, format='%d').classes('w-full')
+                        with ui.dialog() as spectra_vin_axis_dialog, ui.card().classes('w-80'):
+                            ui.label('Filter input spectrum limits')
+                            with ui.row().classes('w-full no-wrap'):
+                                phs_min_vin = ui.number(
+                                    label='X min (ADU)',
+                                    value=10,
+                                    format='%d',
+                                    on_change=update_scope_spectra,
+                                ).classes('w-1/2').props('dense')
+                                phs_max_vin = ui.number(
+                                    label='X max (ADU)',
+                                    value=2**digitizer.ADC_bit_depth,
+                                    format='%d',
+                                    on_change=update_scope_spectra,
+                                ).classes('w-1/2').props('dense')
+                            with ui.row().classes('w-full no-wrap'):
+                                phs_vin_y_min = ui.number(
+                                    label='Y min',
+                                    value=None,
+                                    format='%.2f',
+                                    on_change=lambda: update_scope_axis_range(
+                                        spectra_plot_vin, 'y', phs_vin_y_min, phs_vin_y_max
+                                    ),
+                                ).classes('w-1/2').props('dense')
+                                phs_vin_y_max = ui.number(
+                                    label='Y max',
+                                    value=None,
+                                    format='%.2f',
+                                    on_change=lambda: update_scope_axis_range(
+                                        spectra_plot_vin, 'y', phs_vin_y_min, phs_vin_y_max
+                                    ),
+                                ).classes('w-1/2').props('dense')
+                            with ui.row().classes('w-full justify-end'):
+                                ui.button('Close', on_click=spectra_vin_axis_dialog.close).props('flat')
+                        ui.button(
+                            'Axis limits',
+                            icon='tune',
+                            on_click=spectra_vin_axis_dialog.open,
+                        ).props('dense outline').bind_visibility_from(stats_or_spectra_toggle, 'value', lambda v: 'Pulse height spectra' in v)
 
                     with ui.column().classes('w-full no-wrap items-center justify-center'):
 
-                        analog_output_line_plot = ui.line_plot(n=2, limit=digitizer.custom_packet_buffer_size,update_every=config.GUI_refresh_period)\
-                            .with_legend(['Ch A', 'Ch B'], loc='upper right', ncol=1)
-                        analog_output_line_plot.fig.suptitle("Filter output signals (Tube "+str(tube_number.value)+ ')')
-                        analog_output_line_plot.fig.supxlabel("Micro-seconds")
-                        analog_output_line_plot.fig.supylabel("ADU")
+                        analog_output_line_plot = ui.plotly(create_scope_line_figure(
+                            scope_plot_initial_time,
+                            [scope_plot_initial_values, scope_plot_initial_values],
+                            ['Ch A', 'Ch B'],
+                            "Filter output signals (Tube "+str(tube_number.value)+')',
+                            "Micro-seconds",
+                            "ADU",
+                        )).classes('w-full')
+
+                        with ui.dialog() as filter_output_axis_dialog, ui.card().classes('w-80'):
+                            ui.label('Filter output axis limits')
+                            with ui.row().classes('w-full no-wrap'):
+                                filter_output_x_min = ui.number(
+                                    label='X min',
+                                    value=None,
+                                    format='%.2f',
+                                    on_change=lambda: update_scope_axis_range(
+                                        analog_output_line_plot, 'x', filter_output_x_min, filter_output_x_max
+                                    ),
+                                ).classes('w-1/2').props('dense')
+                                filter_output_x_max = ui.number(
+                                    label='X max',
+                                    value=None,
+                                    format='%.2f',
+                                    on_change=lambda: update_scope_axis_range(
+                                        analog_output_line_plot, 'x', filter_output_x_min, filter_output_x_max
+                                    ),
+                                ).classes('w-1/2').props('dense')
+                            with ui.row().classes('w-full no-wrap'):
+                                filter_output_y_min = ui.number(
+                                    label='Y min',
+                                    value=None,
+                                    format='%.2f',
+                                    on_change=lambda: update_scope_axis_range(
+                                        analog_output_line_plot, 'y', filter_output_y_min, filter_output_y_max
+                                    ),
+                                ).classes('w-1/2').props('dense')
+                                filter_output_y_max = ui.number(
+                                    label='Y max',
+                                    value=None,
+                                    format='%.2f',
+                                    on_change=lambda: update_scope_axis_range(
+                                        analog_output_line_plot, 'y', filter_output_y_min, filter_output_y_max
+                                    ),
+                                ).classes('w-1/2').props('dense')
+                            with ui.row().classes('w-full justify-end'):
+                                ui.button('Close', on_click=filter_output_axis_dialog.close).props('flat')
+                        ui.button(
+                            'Axis limits',
+                            icon='tune',
+                            on_click=filter_output_axis_dialog.open,
+                        ).props('dense outline')
 
                         with ui.row().classes('no-wrap items-center justify-center').bind_visibility_from(stats_or_spectra_toggle, 'value', lambda v: 'Statistics' in v):
                             
@@ -1304,30 +1534,66 @@ with ui.tab_panels(tabs,value='a').classes('w-full'):
                                 mean_val_ch3=ui.number(label='Channel A output :', value=0.0, format='%.2f').classes('w-full')
                                 mean_val_ch4=ui.number(label='Channel B ouput :', value=0.0, format='%.2f').classes('w-full')
                             
-                        digital_line_plot = ui.line_plot(n=4, limit=digitizer.custom_packet_buffer_size, update_every=config.GUI_refresh_period) \
-                            .with_legend(['Filter trigger', 'Scope over thresh.','Gate','Energy ready'], loc='upper right', ncol=1).bind_visibility_from(stats_or_spectra_toggle, 'value', lambda v: 'Digital signals' in v)
-                        digital_line_plot.fig.suptitle("Digital signals")
-                        digital_line_plot.fig.suptitle("Digital signals")
-                        digital_line_plot.fig.supxlabel("Micro-seconds")
-                        digital_line_plot.fig.supylabel("0/1")
+                        digital_plot_series = [scope_plot_initial_values] * 4
+                        digital_line_plot = ui.plotly(create_scope_line_figure(
+                            scope_plot_initial_time,
+                            digital_plot_series,
+                            ['Filter trigger', 'Scope over thresh.', 'Gate', 'Energy ready'],
+                            "Digital signals",
+                            "Micro-seconds",
+                            "0/1",
+                        )).classes('w-full').bind_visibility_from(stats_or_spectra_toggle, 'value', lambda v: 'Digital signals' in v)
 
                         reset_spectra_button=ui.button(text='Reset spectra',on_click=lambda:digitizer.reset_pulse_height_spectrum(tube_number.value)).bind_visibility_from(stats_or_spectra_toggle, 'value', lambda v: 'A+B pulse height spectrum' in v)
-                        spectra_plot_vout = ui.line_plot(n=2, limit=digitizer.custom_packet_buffer_size,update_every=config.GUI_refresh_period)\
-                            .with_legend(['Ch A','Ch B']).classes('w-full justify-center no-wrap').bind_visibility_from(stats_or_spectra_toggle, 'value', lambda v: 'Pulse height spectra' in v)
+                        spectra_plot_vout = ui.plotly(create_scope_line_figure(
+                            scope_spectrum_bins,
+                            [scope_spectrum_initial_values, scope_spectrum_initial_values],
+                            ['Ch A', 'Ch B'],
+                            "Filter output pulse height spectrum (Tube "+str(tube_number.value)+')',
+                            "ADU",
+                            "Counts",
+                        )).classes('w-full justify-center no-wrap').bind_visibility_from(stats_or_spectra_toggle, 'value', lambda v: 'Pulse height spectra' in v)
 
-                        #spectra_plot = ui.line_plot(n=1, limit=digitizer.custom_packet_buffer_size,update_every=config.GUI_refresh_period)\
-                        #    .with_legend(['Ch A + Ch B']).classes('w-full justify-center no-wrap').bind_visibility_from(stats_or_spectra_toggle, 'value', lambda v: 'A+B pulse height spectrum' in v)
-                        spectra_plot_vout.fig.suptitle(" Pulse height spectrum (Tube "+str(tube_number.value)+ ')')
-                        spectra_plot_vout.fig.supxlabel("ADU")
-                        spectra_plot_vout.fig.supylabel("Bins")
-                        spectra_plot_vout.fig.axes[0].set_xlim(0,100)
 
-
-                        with ui.row().classes('no-wrap items-center justify-center').bind_visibility_from(stats_or_spectra_toggle, 'value', lambda v:  'Pulse height spectra' in v):
-                            #with ui.column().classes('w-1/2 no-wrap items-center justify-center'): 
-                            phs_min_vout = ui.number(label='Vin min', value=1000, format='%d').classes('w-1/2')
-                            phs_max_vout = ui.number(label='Vin max', value=2**digitizer.filter_output_bit_depth, format='%d').classes('w-1/2')
-                        #phs_bin_vout=  ui.number(label='Vin bin', value=500, format='%d').classes('w-full')
+                        with ui.dialog() as spectra_vout_axis_dialog, ui.card().classes('w-80'):
+                            ui.label('Filter output spectrum limits')
+                            with ui.row().classes('w-full no-wrap'):
+                                phs_min_vout = ui.number(
+                                    label='X min (ADU)',
+                                    value=1000,
+                                    format='%d',
+                                    on_change=update_scope_spectra,
+                                ).classes('w-1/2').props('dense')
+                                phs_max_vout = ui.number(
+                                    label='X max (ADU)',
+                                    value=2**digitizer.filter_output_bit_depth,
+                                    format='%d',
+                                    on_change=update_scope_spectra,
+                                ).classes('w-1/2').props('dense')
+                            with ui.row().classes('w-full no-wrap'):
+                                phs_vout_y_min = ui.number(
+                                    label='Y min',
+                                    value=None,
+                                    format='%.2f',
+                                    on_change=lambda: update_scope_axis_range(
+                                        spectra_plot_vout, 'y', phs_vout_y_min, phs_vout_y_max
+                                    ),
+                                ).classes('w-1/2').props('dense')
+                                phs_vout_y_max = ui.number(
+                                    label='Y max',
+                                    value=None,
+                                    format='%.2f',
+                                    on_change=lambda: update_scope_axis_range(
+                                        spectra_plot_vout, 'y', phs_vout_y_min, phs_vout_y_max
+                                    ),
+                                ).classes('w-1/2').props('dense')
+                            with ui.row().classes('w-full justify-end'):
+                                ui.button('Close', on_click=spectra_vout_axis_dialog.close).props('flat')
+                        ui.button(
+                            'Axis limits',
+                            icon='tune',
+                            on_click=spectra_vout_axis_dialog.open,
+                        ).props('dense outline').bind_visibility_from(stats_or_spectra_toggle, 'value', lambda v: 'Pulse height spectra' in v)
 
                 
     # GUI menu "Electronic noise"
