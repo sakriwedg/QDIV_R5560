@@ -57,6 +57,8 @@ DATA_READER_ERROR=None
 LAST_BUFFER_READ_TIME=0
 LIST_SAVING_ENABLED=False # snapshot of list_saving_checkbox (the thread must not touch the GUI)
 
+ANALOG_MAX_LIST=[]
+ANALOG_MIN_LIST=[]
     
 # Digitizer object creation
 if config.debug_mode:
@@ -470,6 +472,14 @@ async def update_scope_traces():
     else:
         push_traces_line_plots(analog_time_axis,analog_traces,digital_traces)
         update_scope_notification('Traces updated', UI_TIMER_REFRESH_PERIOD)
+
+        if not inv_spectra_switch_vin.value:
+            ANALOG_MAX_LIST.append([np.max(analog_traces,1)[0],np.max(analog_traces,1)[1],np.max(analog_traces,1)[2],np.max(analog_traces,1)[3]])
+        else:
+            #ANALOG_MAX_LIST.append([np.min(analog_traces,1)[0],np.min(analog_traces,1)[1],np.min(analog_traces,1)[2],np.min(analog_traces,1)[3]])
+            ANALOG_MAX_LIST.append([np.max(2**digitizer.ADC_bit_depth-analog_traces,1)[0],np.max(2**digitizer.ADC_bit_depth-analog_traces,1)[1],np.max(analog_traces,1)[2],np.max(analog_traces,1)[3]])
+          
+
     
     if traces_autosave_checkbox.value:
         TRACES_TO_SAVE_COUNTER=TRACES_TO_SAVE_COUNTER+1 
@@ -481,12 +491,43 @@ async def update_scope_traces():
             traces_autosave_checkbox.value=False
             scope_switch.value=False
             TRACES_TO_SAVE_COUNTER=0
+            if spectra_autosave_checkbox.value:
+                save_spectra()
         #ui.update()
     TRACES_COUNTER=TRACES_COUNTER+1
     
     if stats_or_spectra_toggle.value=='A+B pulse height spectrum':
             (bins,phs)=digitizer.read_pulse_height_spectrum(tube_number.value)
             spectra_plot.push(bins, [phs])
+
+    
+    # Handle spectrum calculation
+    if stats_or_spectra_toggle.value == 'Pulse height spectra':
+        if ANALOG_MAX_LIST:
+            #print(np.array(ANALOG_MAX_LIST[:,0]))
+           #if inv_spectra_switch_vin:
+                #print(np.shape(ANALOG_MAX_LIST))
+                #print(np.array(ANALOG_MAX_LIST))
+                #phs0,bins = np.histogram(ANALOG_MAX_LIST[:,0],range=(0,2**digitizer.ADC_bit_depth),bins=500)
+                #phs1,bins = np.histogram(ANALOG_MAX_LIST[:,1],range=(0,2**digitizer.ADC_bit_depth),bins=500)
+            phs0,bins = np.histogram(np.array(ANALOG_MAX_LIST)[:,0],range=(phs_min_vin.value,phs_max_vin.value),bins=512)
+            phs1,bins = np.histogram(np.array(ANALOG_MAX_LIST)[:,1],range=(phs_min_vin.value,phs_max_vin.value),bins=512)
+            #else:
+            #    phs0,bins = np.histogram(np.array(ANALOG_MAX_LIST)[:,0],range=(phs_min_vin.value,phs_max_vin.value),bins=512)
+            #    phs1,bins = np.histogram(np.array(ANALOG_MAX_LIST)[:,1],range=(phs_min_vin.value,phs_max_vin.value),bins=512)
+            
+            
+            
+            spectra_plot_vin.push(bins[:-1], [phs0,phs1])
+            #spectra_plot_vin.fig.axes[0].set_xlim(0,100)
+
+            phs2,bins = np.histogram(np.array(ANALOG_MAX_LIST)[:,2],range=(phs_min_vout.value,phs_max_vout.value),bins=512)
+            phs3,bins = np.histogram(np.array(ANALOG_MAX_LIST)[:,3],range=(phs_min_vout.value,phs_max_vout.value),bins=512)
+            spectra_plot_vout.push(bins[:-1], [phs2,phs3])
+            #print(np.array(ANALOG_MAX_LIST)[:,3])
+            #spectra_plot_vout.fig.axes[0].set_xlim(0,100)
+            ui.update()
+
 
 ######################################################################
 # Electronic noise measurement
@@ -1183,19 +1224,26 @@ with ui.tab_panels(tabs,value='a').classes('w-full'):
                     return
                 
                 traces_autosave_checkbox = ui.checkbox('Save traces',value=False,on_change=traces_autosave_click)
+                spectra_autosave_checkbox = ui.checkbox('Save spectra',value=False,on_change=traces_autosave_click)
+                traces_filename = ui.input(label='Filename prefix', value='trace_').classes('w-full')
+
+                
                 number_of_traces_input = ui.number(label='Number of traces', value=10, format='%d').classes('w-full')
                 traces_subpath=ui.input(label='Subpath',value=config.det.name + '_' +str(config.det.SN).zfill(2)  +'/' + str(date.today())+'/traces/',
                 validation={'Input too long': lambda value: len(value) < 50})
                 traces_path=ui.input(label='Path',value=config.path,
                 validation={'Input too long': lambda value: len(value) < 50})
                 number_of_traces_input.visible=False
+                traces_filename.visible=False
+
                 traces_path.visible=False
                 traces_subpath.visible=False
             
             #with ui.column().classes('w-3/8 justify-center no-wrap'): 
             with ui.column().classes(' no-wrap items-center justify-center'): 
-                stats_or_spectra_toggle = ui.toggle(['Filter input/output','Digital signals','Statistics', 'A+B pulse height spectrum'], value='Filter input/output').classes('justify-center no-wrap')
-                
+                #stats_or_spectra_toggle = ui.toggle(['Filter input/output','Digital signals','Statistics', 'A+B pulse height spectrum'], value='Filter input/output').classes('justify-center no-wrap')
+                stats_or_spectra_toggle = ui.toggle(['Filter input/output','Digital signals','Statistics', 'Pulse height spectra'], value='Filter input/output').classes('justify-center no-wrap')
+
                 with ui.row().classes('w-full no-wrap'):
 
                     with ui.column().classes('w-full no-wrap items-center justify-center'):
@@ -1217,6 +1265,22 @@ with ui.tab_panels(tabs,value='a').classes('w-full'):
                                 html.b('Offset [mV]')
                                 mean_val_ch1=ui.number(label='Channel A input :', value=0.0, format='%.2f').classes('w-full')
                                 mean_val_ch2=ui.number(label='Channel B input :', value=0.0, format='%.2f').classes('w-full')
+
+
+                        inv_spectra_switch_vin=ui.switch('PHS of inverted filter input',on_change=lambda:reset_spectra()).bind_visibility_from(stats_or_spectra_toggle, 'value', lambda v: 'Pulse height spectra' in v)
+                        
+                        spectra_plot_vin = ui.line_plot(n=2, limit=digitizer.custom_packet_buffer_size,update_every=config.GUI_refresh_period)\
+                            .with_legend(['Ch A','Ch B']).classes('w-full justify-center no-wrap').bind_visibility_from(stats_or_spectra_toggle, 'value', lambda v: 'Pulse height spectra' in v)
+
+                        spectra_plot_vin.fig.suptitle("Filter input pulse height spectrum (Tube "+str(tube_number.value)+ ')')
+                        spectra_plot_vin.fig.supxlabel("ADU")
+                        spectra_plot_vin.fig.supylabel("Bins")
+
+                        with ui.row().classes('no-wrap items-center justify-center').bind_visibility_from(stats_or_spectra_toggle, 'value', lambda v:  'Pulse height spectra' in v):
+                            #with ui.column().classes('w-1/2 no-wrap items-center justify-center'):
+                            phs_min_vin = ui.number(label='Vin min', value=10, format='%d').classes('w-1/2')
+                            phs_max_vin = ui.number(label='Vin max', value=2**digitizer.ADC_bit_depth, format='%d').classes('w-1/2')
+                        #phs_bin_vin=  ui.number(label='Vin bin', value=500, format='%d').classes('w-full')
 
                     with ui.column().classes('w-full no-wrap items-center justify-center'):
 
@@ -1248,11 +1312,22 @@ with ui.tab_panels(tabs,value='a').classes('w-full'):
                         digital_line_plot.fig.supylabel("0/1")
 
                         reset_spectra_button=ui.button(text='Reset spectra',on_click=lambda:digitizer.reset_pulse_height_spectrum(tube_number.value)).bind_visibility_from(stats_or_spectra_toggle, 'value', lambda v: 'A+B pulse height spectrum' in v)
-                        spectra_plot = ui.line_plot(n=1, limit=digitizer.custom_packet_buffer_size,update_every=config.GUI_refresh_period)\
-                            .with_legend(['Ch A + Ch B']).classes('w-full justify-center no-wrap').bind_visibility_from(stats_or_spectra_toggle, 'value', lambda v: 'A+B pulse height spectrum' in v)
-                        spectra_plot.fig.suptitle(" Pulse height spectrum (Tube "+str(tube_number.value)+ ')')
-                        spectra_plot.fig.supxlabel("ADU")
-                        spectra_plot.fig.supylabel("Bins")
+                        spectra_plot_vout = ui.line_plot(n=2, limit=digitizer.custom_packet_buffer_size,update_every=config.GUI_refresh_period)\
+                            .with_legend(['Ch A','Ch B']).classes('w-full justify-center no-wrap').bind_visibility_from(stats_or_spectra_toggle, 'value', lambda v: 'Pulse height spectra' in v)
+
+                        #spectra_plot = ui.line_plot(n=1, limit=digitizer.custom_packet_buffer_size,update_every=config.GUI_refresh_period)\
+                        #    .with_legend(['Ch A + Ch B']).classes('w-full justify-center no-wrap').bind_visibility_from(stats_or_spectra_toggle, 'value', lambda v: 'A+B pulse height spectrum' in v)
+                        spectra_plot_vout.fig.suptitle(" Pulse height spectrum (Tube "+str(tube_number.value)+ ')')
+                        spectra_plot_vout.fig.supxlabel("ADU")
+                        spectra_plot_vout.fig.supylabel("Bins")
+                        spectra_plot_vout.fig.axes[0].set_xlim(0,100)
+
+
+                        with ui.row().classes('no-wrap items-center justify-center').bind_visibility_from(stats_or_spectra_toggle, 'value', lambda v:  'Pulse height spectra' in v):
+                            #with ui.column().classes('w-1/2 no-wrap items-center justify-center'): 
+                            phs_min_vout = ui.number(label='Vin min', value=1000, format='%d').classes('w-1/2')
+                            phs_max_vout = ui.number(label='Vin max', value=2**digitizer.filter_output_bit_depth, format='%d').classes('w-1/2')
+                        #phs_bin_vout=  ui.number(label='Vin bin', value=500, format='%d').classes('w-full')
 
                 
     # GUI menu "Electronic noise"
@@ -1291,6 +1366,8 @@ with ui.tab_panels(tabs,value='a').classes('w-full'):
                 # Detector type selection
                 def det_type_change():
                     config.det= next((det for det in detectors.list if det.name == det_type.value), None)
+                    reset_acquisition_variables() 
+                    tube_number.max = config.det.nb_of_tubes 
                     ui.notify(str(det_type.value) + " selected", timeout=0.2)
                     digitizer.test()
                     return     

@@ -22,8 +22,8 @@ det=detectors.Single_Tube
 nb_of_pixels_per_tube=1024   
 GUI_refresh_period=0.25
 nb_of_bins_in_spectrum=2**9
-#hardware="R5560" # Select the hardware: "R5560" or "dt1260"
-hardware="dt1260"
+hardware="R5560" # Select the hardware: "R5560" or "dt1260"
+#hardware="dt1260"
 
 match hardware:
     case "R5560":
