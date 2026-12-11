@@ -57,6 +57,19 @@ list.append(CSPEC_module)
 CSPEC_det=detector('CSPEC detector',32*12,3500.0,25.0)
 list.append(CSPEC_det)
 
+# Single tube test set-up (CT2 instrument)
+# We assume a length of 1000 mm and a standard diameter (e.g., 25 mm) as placeholders
+Single_Tube = detector('Single Tube DT1260', 1, 1000.0, 25.0)
+Single_Tube.SN = 1
+list.append(Single_Tube)
+
+# Multitube Beam Monitor (CT2 instrument - Slide 4)
+# 10 tubes, length 150mm (average), section 7.5mm
+CT2_Monitor = detector('CT2 Beam Monitor', 10, 150.0, 7.5)
+CT2_Monitor.SN = 1
+list.append(CT2_Monitor)
+
+
 # Function showing the list of detectors available
 def show():
     print("List of detectors available in the GUI")

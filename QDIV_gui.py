@@ -32,6 +32,8 @@ import caen
 import virtual_digitizer
 
 # Global variables
+UI_TIMER_REFRESH_PERIOD=0.1
+SCOPE_NOTIFICATION=None
 RMS_TABLE=[]
 OFFSET_TABLE=[]
 TRACES_COUNTER=0
@@ -377,7 +379,6 @@ async def live_mode():
 def push_traces_line_plots(time_axis,analog_traces,digital_traces):
     global RMS_TABLE, OFFSET_TABLE
     analog_input_line_plot.push(time_axis, [analog_traces[0]*digitizer.mV_per_ADU-digitizer.ADC_input_range*1000/2, analog_traces[1]*digitizer.mV_per_ADU-digitizer.ADC_input_range*1000/2])
-    analog_input_line_plot.fig.suptitle("Filter input signals (Tube "+str(tube_number.value)+ ')')
     analog_output_line_plot.push(time_axis, [analog_traces[2], analog_traces[3]])
     analog_output_line_plot.fig.suptitle("Filter output signals (Tube "+str(tube_number.value)+ ')')
     
@@ -430,31 +431,53 @@ def save_traces(combined_array):
         print('### Traces saved in: ' + dataFile)
 
 
-def update_scope_traces():
+def update_scope_notification(message, timeout):
+    global SCOPE_NOTIFICATION
+    if SCOPE_NOTIFICATION is None:
+        SCOPE_NOTIFICATION = ui.notification(
+            message,
+            timeout=timeout,
+            group=False,
+            spinner=True,
+            on_dismiss=clear_scope_notification,
+        )
+    else:
+        SCOPE_NOTIFICATION.message = message
+        SCOPE_NOTIFICATION.timeout = timeout
+        SCOPE_NOTIFICATION.update()
+
+
+def clear_scope_notification():
+    global SCOPE_NOTIFICATION
+    SCOPE_NOTIFICATION = None
+
+
+async def update_scope_traces():
     global TRACES_TO_SAVE_COUNTER,TRACES_COUNTER,RMS_TABLE, OFFSET_TABLE
     check_data_folder(traces_path.value+'/'+traces_subpath.value )
     registers_table_update()
     digitizer.set_registers(table)
-    scope_settings={'tube_number':tube_number.value,'threshold_slider':scope_threshold_slider.value,'trigger_mode':scope_trigger_mode.value,'trig_ch': scope_trig_ch_button.options.index(scope_trig_ch_button.value),'decimation_factor':decimation_factor.value}
-    #buf_osc=digitizer.updateScopeSettings(sdk_list,scope_settings)
+    scope_settings={'tube_number':tube_number.value,'threshold_slider':scope_threshold_slider.value,'trigger_mode':scope_trigger_mode.value,'trig_ch':scope_trig_ch_button.options.index(scope_trig_ch_button.value),'decimation_factor':decimation_factor.value}
     [res_osc,analog_time_axis,analog_traces,digital_traces]=digitizer.read_scope_traces(scope_settings)
-    if res_osc == 0:
-        push_traces_line_plots(analog_time_axis,analog_traces,digital_traces)
-    else:
-        ui.notify('No trigger (check scope threshold)')
-        ui.update()
+    if res_osc != 0:
+        update_scope_notification('No trigger (check scope threshold)', UI_TIMER_REFRESH_PERIOD)
+        # Returning ends this tick; the active timer invokes the callback again.
         return
+
+    else:
+        push_traces_line_plots(analog_time_axis,analog_traces,digital_traces)
+    
     if traces_autosave_checkbox.value:
         TRACES_TO_SAVE_COUNTER=TRACES_TO_SAVE_COUNTER+1 
         if TRACES_TO_SAVE_COUNTER<number_of_traces_input.value+1:
             combined_array = np.column_stack((analog_traces[0], analog_traces[1],analog_traces[2], analog_traces[3]))
             save_traces(combined_array)
-            ui.notify("Saving traces", timeout=0.1)
+            update_scope_notification("Saving traces", UI_TIMER_REFRESH_PERIOD*2)
         else:
             traces_autosave_checkbox.value=False
             scope_switch.value=False
             TRACES_TO_SAVE_COUNTER=0
-        ui.update()
+        #ui.update()
     TRACES_COUNTER=TRACES_COUNTER+1
     
     if stats_or_spectra_toggle.value=='A+B pulse height spectrum':
@@ -626,31 +649,84 @@ def update_GUI_scope_settings():
 
     if config.chatty:  
         print("Update signal processing parameters in the oscilloscope menu of the GUI using the registers values present in the register menu of the GUI")
-    Trigger_Thresh.value=get_value(table.rows,'name', 'PCFG_THRS','value')
-    #Trigger_Thresh.value=mV_per_ADU*get_value(table.rows,'name', 'PCFG_THRS','value')
-    Trigger_Source.value=(Trigger_Source.options[(get_value(table.rows,'name', 'PCFG_TRG_SOURCE','value'))])
-    Trigger_Mode.value=(Trigger_Mode.options[(get_value(table.rows,'name', 'PCFG_TRG_MODE','value'))])
-    Trigger_hysteresis.value=get_value(table.rows,'name', 'PCFG_HIST','value')
-    Trigger_hold_off.value=(1E6/digitizer.ADC_sampling_freq)*get_value(table.rows,'name', 'PCFG_TRG_HOLD','value')
-    Trigger_output_width.value=(1E6/digitizer.ADC_sampling_freq)*get_value(table.rows,'name', 'PCFG_TRG_W','value')
-    Gate_window.value =(1E6/digitizer.ADC_sampling_freq)*get_value(table.rows,'name', 'PCFG_GATE_W','value')
-    polarity.value=(polarity.options[int(get_value(table.rows,'name','PCFG_POL','value'))])
-    #offset.value=get_value(table.rows,'name', 'PCFG_RAWOFS','value')
-    offset.value=digitizer.mV_per_ADU*get_value(table.rows,'name', 'PCFG_RAWOFS','value')
-    # OFFSETS MENU TO BE MODIFIED SINCE OFFSETS SEEM TOP BE PER CHANNEL IN THIS FIRMWARE
-    Probe_Selection.value=(Probe_Selection.options[(get_value(table.rows,'name','PCFG_PRB_SEL','value'))])
 
-    tau.value = (np.round((1E6*(2 * math.pi) / ((math.log((((get_value(table.rows,'name', 'PCFG_C11','value')) - 0.5 )/ 16384)))/(-2.71072)*digitizer.ADC_sampling_freq)),1))
-    pz.value = np.round( 1E6* (32768 / (digitizer.ADC_sampling_freq*(get_value(table.rows,'name', 'PCFG_CPZ','value'))  )) , 1)
-    FLT_CFG_bits=bin((get_value(table.rows,'name', 'PCFG_FLT_CFG','value')))[2:]
-    Att1.value=int(str(FLT_CFG_bits[9:13]), 2)
-    Att2.value=int(str(FLT_CFG_bits[5:9]), 2)
-    BL_IN_Checkbox.value=bool(FLT_CFG_bits[4])
-    PZ_Checkbox.value = bool(FLT_CFG_bits[3])
-    Filter1_Checkbox.value= bool(FLT_CFG_bits[2])
-    Filter2_Checkbox.value= bool(FLT_CFG_bits[1])
-    BL_OUT_Checkbox.value= bool(FLT_CFG_bits[0])
+    # Modif 10/12/2026 - JM for dt1260 compatibility 
+
+    pfx = "REGFILE_0_" if config.hardware == "dt1260" else "PCFG_"
+    
+    Trigger_Thresh.value=get_value(table.rows,'name', pfx+'TRG_THRS' if config.hardware == "dt1260" else pfx+'THRS','value')
+    #Trigger_Thresh.value=mV_per_ADU*get_value(table.rows,'name', 'PCFG_THRS','value')
+    Trigger_Source.value=(Trigger_Source.options[(get_value(table.rows,'name', pfx+'TRG_SOURCE','value'))])
+    Trigger_Mode.value=(Trigger_Mode.options[(get_value(table.rows,'name', pfx+'TRG_MODE','value'))])
+    Trigger_hysteresis.value=get_value(table.rows,'name', pfx+'TRG_HIST' if config.hardware == "dt1260" else pfx+'HIST','value')
+    Trigger_hold_off.value=(1E6/digitizer.ADC_sampling_freq)*get_value(table.rows,'name', pfx+'TRG_HOFF' if config.hardware == "dt1260" else pfx+'TRG_HOLD','value')
+    Trigger_output_width.value=(1E6/digitizer.ADC_sampling_freq)*get_value(table.rows,'name', pfx+'TRG_OUT_W' if config.hardware == "dt1260" else pfx+'TRG_W','value')
+    Gate_window.value =(1E6/digitizer.ADC_sampling_freq)*get_value(table.rows,'name', pfx+'GATE_W','value')
+    polarity.value=(polarity.options[int(get_value(table.rows,'name',pfx+'POL','value'))])
+    #offset.value=get_value(table.rows,'name', 'PCFG_RAWOFS','value')
+    offset_key = pfx+'OFFSET' if config.hardware == "dt1260" else pfx+'RAWOFS'
+    offset_val = get_value(table.rows,'name', offset_key,'value')
+    offset.value=digitizer.mV_per_ADU*(offset_val if offset_val is not None else 0)
+    if config.hardware == "dt1260":
+        analog_offset_val = get_value(table.rows, 'name', 'ANALOG_OFFSET', 'value')
+        if analog_offset_val is not None:
+            # Convert 12-bit DAC registry value (0-4095) to physical mV (-1000 to +1000 mV)
+            analog_offset.value = round(((analog_offset_val / 4095.0) * 2000.0) - 1000.0, 2)
+    # OFFSETS MENU TO BE MODIFIED SINCE OFFSETS SEEM TOP BE PER CHANNEL IN THIS FIRMWARE
+    Probe_Selection.value=(Probe_Selection.options[(get_value(table.rows,'name',pfx+'PRB_SEL','value'))])
+
+    c11_key = pfx+'COEFF11' if config.hardware == "dt1260" else pfx+'C11'
+    cpz_key = pfx+'COEFFPZ' if config.hardware == "dt1260" else pfx+'CPZ'
+    c11_val = get_value(table.rows,'name', c11_key,'value')
+    cpz_val = get_value(table.rows,'name', cpz_key,'value')
+    c11_val = c11_val if c11_val is not None else 0
+    cpz_val = cpz_val if cpz_val is not None else 1
+
+    tau.value = (np.round((1E6*(2 * math.pi) / ((math.log(((c11_val - 0.5 )/ 16384)))/(-2.71072)*digitizer.ADC_sampling_freq)),1))
+    pz.value = np.round( 1E6* (32768 / (digitizer.ADC_sampling_freq*cpz_val  )) , 1)
+    
+    flt_val = get_value(table.rows,'name', pfx+'FLT_CFG','value')
+    if flt_val is not None:
+        FLT_CFG_bits = bin(flt_val)[2:].zfill(13)
+        Att1.value=int(str(FLT_CFG_bits[-4:]), 2)
+        Att2.value=int(str(FLT_CFG_bits[-8:-4]), 2)
+        BL_IN_Checkbox.value=bool(int(FLT_CFG_bits[-5]))
+        PZ_Checkbox.value = bool(int(FLT_CFG_bits[-4]))
+        Filter1_Checkbox.value= bool(int(FLT_CFG_bits[-3]))
+        Filter2_Checkbox.value= bool(int(FLT_CFG_bits[-2]))
+        BL_OUT_Checkbox.value= bool(int(FLT_CFG_bits[-1]))
+
+    
+    
+    # Trigger_Thresh.value=get_value(table.rows,'name', 'PCFG_THRS','value')
+    # #Trigger_Thresh.value=mV_per_ADU*get_value(table.rows,'name', 'PCFG_THRS','value')
+    # Trigger_Source.value=(Trigger_Source.options[(get_value(table.rows,'name', 'PCFG_TRG_SOURCE','value'))])
+    # Trigger_Mode.value=(Trigger_Mode.options[(get_value(table.rows,'name', 'PCFG_TRG_MODE','value'))])
+    # Trigger_hysteresis.value=get_value(table.rows,'name', 'PCFG_HIST','value')
+    # Trigger_hold_off.value=(1E6/digitizer.ADC_sampling_freq)*get_value(table.rows,'name', 'PCFG_TRG_HOLD','value')
+    # Trigger_output_width.value=(1E6/digitizer.ADC_sampling_freq)*get_value(table.rows,'name', 'PCFG_TRG_W','value')
+    # Gate_window.value =(1E6/digitizer.ADC_sampling_freq)*get_value(table.rows,'name', 'PCFG_GATE_W','value')
+    # polarity.value=(polarity.options[int(get_value(table.rows,'name','PCFG_POL','value'))])
+    # #offset.value=get_value(table.rows,'name', 'PCFG_RAWOFS','value')
+    # offset.value=digitizer.mV_per_ADU*get_value(table.rows,'name', 'PCFG_RAWOFS','value')
+    # # OFFSETS MENU TO BE MODIFIED SINCE OFFSETS SEEM TOP BE PER CHANNEL IN THIS FIRMWARE
+    # Probe_Selection.value=(Probe_Selection.options[(get_value(table.rows,'name','PCFG_PRB_SEL','value'))])
+
+    # tau.value = (np.round((1E6*(2 * math.pi) / ((math.log((((get_value(table.rows,'name', 'PCFG_C11','value')) - 0.5 )/ 16384)))/(-2.71072)*digitizer.ADC_sampling_freq)),1))
+    # pz.value = np.round( 1E6* (32768 / (digitizer.ADC_sampling_freq*(get_value(table.rows,'name', 'PCFG_CPZ','value'))  )) , 1)
+    # FLT_CFG_bits=bin((get_value(table.rows,'name', 'PCFG_FLT_CFG','value')))[2:]
+    # Att1.value=int(str(FLT_CFG_bits[9:13]), 2)
+    # Att2.value=int(str(FLT_CFG_bits[5:9]), 2)
+    # BL_IN_Checkbox.value=bool(FLT_CFG_bits[4])
+    # PZ_Checkbox.value = bool(FLT_CFG_bits[3])
+    # Filter1_Checkbox.value= bool(FLT_CFG_bits[2])
+    # Filter2_Checkbox.value= bool(FLT_CFG_bits[1])
+    # BL_OUT_Checkbox.value= bool(FLT_CFG_bits[0])
+
+
+
     ui.update
+    print("exit update_GUI_scope_settings function")
     return
 
 def registers_table_update():
@@ -669,18 +745,33 @@ def registers_table_update():
                         row[key_to_modify]= hex(new_value)
         return None
 
-    set_value(table.rows,'name', 'PCFG_THRS','value',(Trigger_Thresh.value))
+    # Modif 10/12/2026 - JM for dt1260 compatibility 
+    pfx = "REGFILE_0_" if config.hardware == "dt1260" else "PCFG_"
+    
+    set_value(table.rows,'name', pfx+'TRG_THRS' if config.hardware == "dt1260" else pfx+'THRS','value',(Trigger_Thresh.value))
     #set_value(table.rows,'name', 'PCFG_THRS','value',round(Trigger_Thresh.value/mV_per_ADU))
-    set_value(table.rows,'name',  'PCFG_TRG_SOURCE','value',(Trigger_Source.options.index(Trigger_Source.value)))
-    set_value(table.rows,'name',  'PCFG_TRG_MODE','value',(Trigger_Mode.options.index(Trigger_Mode.value)))
-    set_value(table.rows,'name', 'PCFG_HIST','value',(Trigger_hysteresis.value))
-    set_value(table.rows,'name', 'PCFG_TRG_HOLD','value',round((Trigger_hold_off.value)/(1E6/digitizer.ADC_sampling_freq)))
-    set_value(table.rows,'name', 'PCFG_TRG_W','value',round(Trigger_output_width.value/(1E6/digitizer.ADC_sampling_freq)))
-    set_value(table.rows,'name', 'PCFG_GATE_W','value',round(Gate_window.value/(1E6/digitizer.ADC_sampling_freq)))
-    set_value(table.rows,'name', 'PCFG_POL','value',(polarity.options.index(polarity.value)))
+    set_value(table.rows,'name',  pfx+'TRG_SOURCE','value',(Trigger_Source.options.index(Trigger_Source.value)))
+    set_value(table.rows,'name',  pfx+'TRG_MODE','value',(Trigger_Mode.options.index(Trigger_Mode.value)))
+    set_value(table.rows,'name', pfx+'TRG_HIST' if config.hardware == "dt1260" else pfx+'HIST','value',(Trigger_hysteresis.value))
+    set_value(table.rows,'name', pfx+'TRG_HOFF' if config.hardware == "dt1260" else pfx+'TRG_HOLD','value',round((Trigger_hold_off.value)/(1E6/digitizer.ADC_sampling_freq)))
+    set_value(table.rows,'name', pfx+'TRG_OUT_W' if config.hardware == "dt1260" else pfx+'TRG_W','value',round(Trigger_output_width.value/(1E6/digitizer.ADC_sampling_freq)))
+    set_value(table.rows,'name', pfx+'GATE_W','value',round(Gate_window.value/(1E6/digitizer.ADC_sampling_freq)))
+    set_value(table.rows,'name', pfx+'POL','value',(polarity.options.index(polarity.value)))
+    
     #set_value(table.rows,'name', 'PCFG_RAWOFS','value',(offset.value))
-    set_value(table.rows,'name', 'PCFG_RAWOFS','value',round((offset.value)/digitizer.mV_per_ADU))
-    set_value(table.rows,'name', 'PCFG_PRB_SEL','value',(Probe_Selection.options.index(Probe_Selection.value)))
+    offset_key = pfx+'OFFSET' if config.hardware == "dt1260" else pfx+'RAWOFS'
+    safe_offset = offset.value if offset.value is not None else 0
+    set_value(table.rows,'name', offset_key,'value',round(safe_offset/digitizer.mV_per_ADU))
+    if config.hardware == "dt1260":
+        safe_analog_offset = analog_offset.value if analog_offset.value is not None else 0.0
+        # Enforce physical hardware boundaries for DT1260 (2Vpp dynamic range)
+        safe_analog_offset = max(-1000.0, min(1000.0, safe_analog_offset))
+        
+        # Map physical mV (-1000 to +1000) to 12-bit DAC registry value (0-4095)
+        dac_value = int(round(((safe_analog_offset + 1000.0) / 2000.0) * 4095.0))
+        set_value(table.rows, 'name', 'ANALOG_OFFSET', 'value', dac_value)
+        
+    set_value(table.rows,'name', pfx+'PRB_SEL','value',(Probe_Selection.options.index(Probe_Selection.value)))
     
     TS = (2 * math.pi) / (tau.value*1E-6*digitizer.ADC_sampling_freq)
     pzcoeff2_d =int (32768 / (digitizer.ADC_sampling_freq*pz.value*1E-6))
@@ -689,19 +780,24 @@ def registers_table_update():
     coeff21_d = int(math.exp(-2.36216*TS) * 16384 + 0.5)
     coeff22_d = int(2 * math.exp(-1.18108*TS)* math.cos(1.06037*TS) * 16384 + 0.5)
 
-
     pzcoeff2_h= hex(int(pzcoeff2_d)) 
     coeff11_h=hex(int(coeff11_d))
     coeff12_h=hex(int(coeff12_d))
     coeff21_h=hex(int(coeff21_d))
     coeff22_h=hex(int(coeff22_d))
 
-    set_value(table.rows,'name', 'PCFG_CPZ','value',pzcoeff2_d)
-    set_value(table.rows,'name', 'PCFG_C11','value',coeff11_d)
-    set_value(table.rows,'name', 'PCFG_C12','value',coeff12_d)
-    set_value(table.rows,'name', 'PCFG_C21','value',coeff21_d)
-    set_value(table.rows,'name', 'PCFG_C22','value',coeff22_d)
+    c11_key = pfx+'COEFF11' if config.hardware == "dt1260" else pfx+'C11'
+    c12_key = pfx+'COEFF12' if config.hardware == "dt1260" else pfx+'C12'
+    c21_key = pfx+'COEFF21' if config.hardware == "dt1260" else pfx+'C21'
+    c22_key = pfx+'COEFF22' if config.hardware == "dt1260" else pfx+'C22'
+    cpz_key = pfx+'COEFFPZ' if config.hardware == "dt1260" else pfx+'CPZ'
 
+    set_value(table.rows,'name', cpz_key,'value',pzcoeff2_d)
+    set_value(table.rows,'name', c11_key,'value',coeff11_d)
+    set_value(table.rows,'name', c12_key,'value',coeff12_d)
+    set_value(table.rows,'name', c21_key,'value',coeff21_d)
+    set_value(table.rows,'name', c22_key,'value',coeff22_d)
+    
     # set_value(table.rows,'name', 'PCFG_CPZ','value',pzcoeff2_h)
     # set_value(table.rows,'name', 'PCFG_C11','value',coeff11_h)
     # set_value(table.rows,'name', 'PCFG_C12','value',coeff12_h)
@@ -722,7 +818,61 @@ def registers_table_update():
     def bin_to_hex(binary_str):
         return hex(int(binary_str, 2))[2:] 
 
-    set_value(table.rows,'name', 'PCFG_FLT_CFG','value',int(bin_to_hex(FLT_CFG_bits),16))
+    set_value(table.rows,'name', pfx+'FLT_CFG','value',int(bin_to_hex(FLT_CFG_bits),16))
+
+    # set_value(table.rows,'name', 'PCFG_THRS','value',(Trigger_Thresh.value))
+    # #set_value(table.rows,'name', 'PCFG_THRS','value',round(Trigger_Thresh.value/mV_per_ADU))
+    # set_value(table.rows,'name',  'PCFG_TRG_SOURCE','value',(Trigger_Source.options.index(Trigger_Source.value)))
+    # set_value(table.rows,'name',  'PCFG_TRG_MODE','value',(Trigger_Mode.options.index(Trigger_Mode.value)))
+    # set_value(table.rows,'name', 'PCFG_HIST','value',(Trigger_hysteresis.value))
+    # set_value(table.rows,'name', 'PCFG_TRG_HOLD','value',round((Trigger_hold_off.value)/(1E6/digitizer.ADC_sampling_freq)))
+    # set_value(table.rows,'name', 'PCFG_TRG_W','value',round(Trigger_output_width.value/(1E6/digitizer.ADC_sampling_freq)))
+    # set_value(table.rows,'name', 'PCFG_GATE_W','value',round(Gate_window.value/(1E6/digitizer.ADC_sampling_freq)))
+    # set_value(table.rows,'name', 'PCFG_POL','value',(polarity.options.index(polarity.value)))
+    # #set_value(table.rows,'name', 'PCFG_RAWOFS','value',(offset.value))
+    # set_value(table.rows,'name', 'PCFG_RAWOFS','value',round((offset.value)/digitizer.mV_per_ADU))
+    # set_value(table.rows,'name', 'PCFG_PRB_SEL','value',(Probe_Selection.options.index(Probe_Selection.value)))
+    
+    # TS = (2 * math.pi) / (tau.value*1E-6*digitizer.ADC_sampling_freq)
+    # pzcoeff2_d =int (32768 / (digitizer.ADC_sampling_freq*pz.value*1E-6))
+    # coeff11_d = int(math.exp(-2.71072*TS) * 16384 + 0.5)
+    # coeff12_d = int(2 * math.exp(-1.35536*TS)*math.cos(0.327948*TS) * 16384 + 0.5)
+    # coeff21_d = int(math.exp(-2.36216*TS) * 16384 + 0.5)
+    # coeff22_d = int(2 * math.exp(-1.18108*TS)* math.cos(1.06037*TS) * 16384 + 0.5)
+
+    # pzcoeff2_h= hex(int(pzcoeff2_d)) 
+    # coeff11_h=hex(int(coeff11_d))
+    # coeff12_h=hex(int(coeff12_d))
+    # coeff21_h=hex(int(coeff21_d))
+    # coeff22_h=hex(int(coeff22_d))
+
+    # set_value(table.rows,'name', 'PCFG_CPZ','value',pzcoeff2_d)
+    # set_value(table.rows,'name', 'PCFG_C11','value',coeff11_d)
+    # set_value(table.rows,'name', 'PCFG_C12','value',coeff12_d)
+    # set_value(table.rows,'name', 'PCFG_C21','value',coeff21_d)
+    # set_value(table.rows,'name', 'PCFG_C22','value',coeff22_d)
+
+    # # set_value(table.rows,'name', 'PCFG_CPZ','value',pzcoeff2_h)
+    # # set_value(table.rows,'name', 'PCFG_C11','value',coeff11_h)
+    # # set_value(table.rows,'name', 'PCFG_C12','value',coeff12_h)
+    # # set_value(table.rows,'name', 'PCFG_C21','value',coeff21_h)
+    # # set_value(table.rows,'name', 'PCFG_C22','value',coeff22_h)
+    
+    # # FLT_CFG register value for the configuration of the filter stage
+    # Att1_bits=np.binary_repr(int(Att1.value), width=4)
+    # Att2_bits=np.binary_repr(int(Att2.value), width=4)
+    # BL_in_bit=np.binary_repr(BL_IN_Checkbox.value, width=1)
+    # PZ_bit=np.binary_repr(PZ_Checkbox.value, width=1)
+    # G1_bit=np.binary_repr(Filter1_Checkbox.value, width=1)
+    # G2_bit=np.binary_repr(Filter2_Checkbox.value, width=1)
+    # BL_out_bit=np.binary_repr(BL_OUT_Checkbox.value, width=1)
+
+    # FLT_CFG_bits='000'+BL_out_bit+G1_bit+G2_bit+PZ_bit+BL_in_bit+Att2_bits+Att1_bits
+
+    # def bin_to_hex(binary_str):
+    #     return hex(int(binary_str, 2))[2:] 
+
+    # set_value(table.rows,'name', 'PCFG_FLT_CFG','value',int(bin_to_hex(FLT_CFG_bits),16))
 
     ui.update(table)
     ui.update()
@@ -941,6 +1091,8 @@ with ui.tab_panels(tabs,value='a').classes('w-full'):
                 polarity = ui.select(label='Polarity',options=["Positive","Negative"], value="Negative").classes('w-full')
                 #offset=ui.number(label='Offset [0-65535]', value=20000, format='%d').classes('w-full')
                 offset=ui.number(label='Offset [mV]', value=0, format='%.2f').classes('w-full')
+                if config.hardware == "dt1260":
+                    analog_offset=ui.number(label='Analog Offset [mV]', value=0, min=-1000, max=1000, format='%.2f').classes('w-full')
                 html.b('Digital Filter')
                 Trigger_Thresh=ui.number(label='Filter threshold [0-'+str(2**digitizer.filter_output_bit_depth)+']', value=0, format='%d').classes('w-full')
                 #Trigger_Thresh=ui.number(label='Filter threshold [mV]', value=0, format='%d').classes('w-full')
@@ -971,7 +1123,7 @@ with ui.tab_panels(tabs,value='a').classes('w-full'):
                 html.b('Oscilloscope')
                 
                  
-                line_updates = ui.timer(0.1, update_scope_traces, active=False)
+                line_updates = ui.timer(UI_TIMER_REFRESH_PERIOD, update_scope_traces, active=False)
                 scope_switch = ui.switch('Run / Stop',on_change=lambda:digitizer.reset_pulse_height_spectrum(tube_number.value)).bind_value_to(line_updates,'active')
                 ui.label('Scope trigger threshold [mV]')
                 #scope_threshold_slider = ui.slider(min=0, max=2**16, value=14000)
@@ -1133,7 +1285,7 @@ with ui.tab_panels(tabs,value='a').classes('w-full'):
                 html.b('Digitizer')
                 shared_values = {"shared_value": "Initial Value"}
                 hardware_selec=ui.select(label='Model',options=["R5560","dt1260"], value=config.hardware).classes('w-full  no-wrap justify-center')
-                firmware_selec=ui.select(label='Firmware',options=["cspec_rmm 2026.03.11"], value=config.firmware).classes('w-full  no-wrap justify-center')
+                firmware_selec=ui.select(label='Firmware',options=config.firmware_options, value=config.firmware).classes('w-full  no-wrap justify-center')
                 regs_def_file_selec=ui.input(label='Registers definition filename', value=config.registers_def_file).classes('w-full  no-wrap justify-center')
 
             with ui.column().classes('w-1/4  no-wrap justify-center'):
@@ -1238,5 +1390,5 @@ with ui.tab_panels(tabs,value='a').classes('w-full'):
 ####################################################################################
 digitizer.set_registers(table)
 update_GUI_scope_settings()
-scope_settings={'tube_number':tube_number.value,'threshold_slider':scope_threshold_slider.value,'trigger_mode':scope_trigger_mode.value,'trig_ch': scope_trig_ch_button.options.index(scope_trig_ch_button.value),'decimation_factor':decimation_factor.value}
+scope_settings={'tube_number':tube_number.value,'threshold_slider':scope_threshold_slider.value,'trigger_mode':scope_trigger_mode.value,'trig_ch':scope_trig_ch_button.options.index(scope_trig_ch_button.value),'decimation_factor':decimation_factor.value}
 ui.run(reload=False)
