@@ -56,6 +56,7 @@ class digitizer:
         match config.hardware:
             case "R5560":
                 self.ADC_sampling_freq=120E6 #MHz
+                self.sampling_rate=1/self.ADC_sampling_freq
                 self.ADC_input_range=2 #V
                 self.ADC_bit_depth=14
                 self.filter_output_bit_depth=16
@@ -86,6 +87,7 @@ class digitizer:
             case "dt1260":
                 print("Connect to dt1260")
                 self.ADC_sampling_freq=65E6 #MHz
+                self.sampling_rate=1/self.ADC_sampling_freq
                 self.ADC_input_range=2 #V
                 self.ADC_bit_depth=12
                 self.filter_output_bit_depth=16
