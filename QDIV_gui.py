@@ -59,6 +59,9 @@ LIST_SAVING_ENABLED=False # snapshot of list_saving_checkbox (the thread must no
 
 ANALOG_MAX_LIST=[]
 ANALOG_MIN_LIST=[]
+NOISE_SPECTRUM_FREQUENCIES=np.array([])
+NOISE_SPECTRUM_INPUT=np.empty((2, 0))
+NOISE_SPECTRUM_OUTPUT=np.empty((2, 0))
     
 # Digitizer object creation
 if config.debug_mode:
@@ -407,6 +410,111 @@ def update_scope_plot(plot, x, series, title, x_title, y_title):
     plot.update()
 
 
+def set_scope_channel_visibility(plot, channel_index, enabled):
+    plot.figure.data[channel_index].visible = True if enabled else 'legendonly'
+    plot.update()
+
+
+def add_scope_channel_controls(
+    plot,
+    visibility_toggle=None,
+    visible_value=None,
+    axis_limits_callback=None,
+    extra_control_factory=None,
+):
+    plot.figure.update_layout(legend=dict(itemclick=False, itemdoubleclick=False))
+    controls = ui.row().classes('w-full no-wrap justify-center')
+    if visibility_toggle is not None and visible_value is not None:
+        controls.bind_visibility_from(visibility_toggle, 'value', lambda value: value == visible_value)
+
+    extra_control = None
+    with controls:
+        ui.checkbox(
+            'Ch A',
+            value=True,
+            on_change=lambda event: set_scope_channel_visibility(plot, 0, event.value),
+        )
+        ui.checkbox(
+            'Ch B',
+            value=True,
+            on_change=lambda event: set_scope_channel_visibility(plot, 1, event.value),
+        )
+        if extra_control_factory is not None:
+            extra_control = extra_control_factory()
+        if axis_limits_callback is not None:
+            ui.button(
+                'Axis limits',
+                icon='tune',
+                on_click=axis_limits_callback,
+            ).props('dense outline')
+    return extra_control
+
+
+def reset_scope_noise_spectra():
+    global NOISE_SPECTRUM_FREQUENCIES, NOISE_SPECTRUM_INPUT, NOISE_SPECTRUM_OUTPUT
+    sample_interval = digitizer.sampling_rate * (int(decimation_factor.value) + 1)
+    NOISE_SPECTRUM_FREQUENCIES = np.fft.rfftfreq(
+        digitizer.custom_packet_buffer_size,
+        d=sample_interval,
+    )[1:]
+    NOISE_SPECTRUM_INPUT = np.zeros((2, len(NOISE_SPECTRUM_FREQUENCIES)))
+    NOISE_SPECTRUM_OUTPUT = np.zeros_like(NOISE_SPECTRUM_INPUT)
+
+    if 'noise_spectrum_plot_vin' in globals():
+        update_scope_plot(
+            noise_spectrum_plot_vin,
+            NOISE_SPECTRUM_FREQUENCIES,
+            NOISE_SPECTRUM_INPUT,
+            "Filter input noise spectra",
+            "Frequency [Hz]",
+            "Power",
+        )
+        update_scope_plot(
+            noise_spectrum_plot_vout,
+            NOISE_SPECTRUM_FREQUENCIES,
+            NOISE_SPECTRUM_OUTPUT,
+            "Filter output noise spectra",
+            "Frequency [Hz]",
+            "Power",
+        )
+
+
+def accumulate_scope_noise_spectra(analog_traces):
+    global NOISE_SPECTRUM_FREQUENCIES, NOISE_SPECTRUM_INPUT, NOISE_SPECTRUM_OUTPUT
+    sample_interval = digitizer.sampling_rate * (int(decimation_factor.value) + 1)
+    frequencies = np.fft.rfftfreq(len(analog_traces[0]), d=sample_interval)[1:]
+    spectra = np.asarray([
+        np.abs(np.fft.rfft(trace))[1:] ** 2
+        for trace in analog_traces[:4]
+    ])
+
+    if not np.array_equal(frequencies, NOISE_SPECTRUM_FREQUENCIES):
+        NOISE_SPECTRUM_FREQUENCIES = frequencies
+        NOISE_SPECTRUM_INPUT = np.zeros_like(spectra[:2])
+        NOISE_SPECTRUM_OUTPUT = np.zeros_like(spectra[2:])
+
+    NOISE_SPECTRUM_INPUT += spectra[:2]
+    NOISE_SPECTRUM_OUTPUT += spectra[2:]
+
+    if stats_or_spectra_toggle.value == 'Noise spectrum':
+        update_scope_plot(
+            noise_spectrum_plot_vin,
+            NOISE_SPECTRUM_FREQUENCIES,
+            NOISE_SPECTRUM_INPUT,
+            "Filter input noise spectra",
+            "Frequency [Hz]",
+            "Power",
+        )
+        update_scope_plot(
+            noise_spectrum_plot_vout,
+            NOISE_SPECTRUM_FREQUENCIES,
+            NOISE_SPECTRUM_OUTPUT,
+            "Filter output noise spectra",
+            "Frequency [Hz]",
+            "Power",
+        )
+
+
 def update_scope_axis_range(plot, axis, min_input, max_input):
     minimum = min_input.value
     maximum = max_input.value
@@ -438,6 +546,8 @@ def get_scope_axis_limits(plot, axis):
 
     values = []
     for trace in plot.figure.data:
+        if trace.visible is False or trace.visible == 'legendonly':
+            continue
         trace_values = getattr(trace, axis)
         if trace_values is not None:
             values.extend(np.asarray(trace_values, dtype=float).ravel())
@@ -459,6 +569,21 @@ def open_scope_axis_dialog(dialog, plot, x_min_input, x_max_input, y_min_input, 
     x_min_input.value, x_max_input.value = get_scope_axis_limits(plot, 'x')
     y_min_input.value, y_max_input.value = get_scope_axis_limits(plot, 'y')
     dialog.open()
+
+
+def open_scope_phs_axis_dialog(dialog, plot, y_min_input, y_max_input):
+    y_min_input.value, y_max_input.value = get_scope_axis_limits(plot, 'y')
+    dialog.open()
+
+
+def auto_adjust_scope_phs_axis_ranges(plot, x_min_input, x_max_input, y_min_input, y_max_input, x_max):
+    x_min_input.value = 0
+    x_max_input.value = x_max
+    y_min_input.value = None
+    y_max_input.value = None
+    update_scope_spectra()
+    update_scope_axis_range(plot, 'x', x_min_input, x_max_input)
+    update_scope_axis_range(plot, 'y', y_min_input, y_max_input)
 
 
 def update_scope_spectra():
@@ -554,26 +679,7 @@ def push_traces_line_plots(time_axis,analog_traces,digital_traces):
         mean_val_ch3.value=np.mean(analog_traces[2])
         mean_val_ch4.value=np.mean(analog_traces[3])
 
-    if stats_or_spectra_toggle.value=='Noise spectrum':
-        sample_interval = digitizer.sampling_rate * (int(decimation_factor.value) + 1)
-        freqs = np.fft.rfftfreq(len(analog_traces[0]), d=sample_interval)[1:]
-        spectra = [np.abs(np.fft.rfft(trace))[1:]**2 for trace in analog_traces[:4]]
-        update_scope_plot(
-            noise_spectrum_plot_vin,
-            freqs,
-            spectra[:2],
-            "Filter input noise spectra",
-            "Frequency [Hz]",
-            "Power",
-        )
-        update_scope_plot(
-            noise_spectrum_plot_vout,
-            freqs,
-            spectra[2:],
-            "Filter output noise spectra",
-            "Frequency [Hz]",
-            "Power",
-        )
+    accumulate_scope_noise_spectra(analog_traces)
 
     RMS_TABLE.append([rms_val_ch1.value,rms_val_ch2.value,rms_val_ch3.value,rms_val_ch4.value])
     OFFSET_TABLE.append([mean_val_ch1.value,mean_val_ch2.value,mean_val_ch3.value,mean_val_ch4.value])
@@ -1223,6 +1329,7 @@ with ui.row().classes('w-full no-wrap'):
                 SCOPE_NOTIFICATION.dismiss()
 
             if event.value == 'o':
+                reset_scope_noise_spectra()
                 scope_switch.value = True
                 line_updates.activate()
             else:
@@ -1342,7 +1449,12 @@ with ui.tab_panels(tabs,value='a').classes('w-full'):
                 
                  
                 line_updates = ui.timer(UI_TIMER_REFRESH_PERIOD, update_scope_traces, active=False)
-                scope_switch = ui.switch('Run / Stop',on_change=lambda:digitizer.reset_pulse_height_spectrum(tube_number.value)).bind_value_to(line_updates,'active')
+                def scope_switch_changed():
+                    digitizer.reset_pulse_height_spectrum(tube_number.value)
+                    if scope_switch.value:
+                        reset_scope_noise_spectra()
+
+                scope_switch = ui.switch('Run / Stop',on_change=scope_switch_changed).bind_value_to(line_updates,'active')
                 tabs.on_value_change(on_tab_change)
                 ui.label('Scope trigger threshold [mV]')
                 #scope_threshold_slider = ui.slider(min=0, max=2**16, value=14000)
@@ -1451,13 +1563,29 @@ with ui.tab_panels(tabs,value='a').classes('w-full'):
                                         analog_input_line_plot, 'y', filter_input_y_min, filter_input_y_max
                                     ),
                                 ).classes('w-1/2').props('dense')
-                            with ui.row().classes('w-full justify-end'):
+                            with ui.row().classes('w-full justify-between'):
+                                ui.button(
+                                    'Auto adjust',
+                                    on_click=lambda: auto_adjust_scope_axis_ranges(
+                                        analog_input_line_plot,
+                                        filter_input_x_min,
+                                        filter_input_x_max,
+                                        filter_input_y_min,
+                                        filter_input_y_max,
+                                    ),
+                                ).props('flat')
                                 ui.button('Close', on_click=filter_input_axis_dialog.close).props('flat')
-                        ui.button(
-                            'Axis limits',
-                            icon='tune',
-                            on_click=filter_input_axis_dialog.open,
-                        ).props('dense outline')
+                        add_scope_channel_controls(
+                            analog_input_line_plot,
+                            axis_limits_callback=lambda: open_scope_axis_dialog(
+                                filter_input_axis_dialog,
+                                analog_input_line_plot,
+                                filter_input_x_min,
+                                filter_input_x_max,
+                                filter_input_y_min,
+                                filter_input_y_max,
+                            ),
+                        )
 
                         with ui.row().classes('no-wrap items-center justify-center').bind_visibility_from(stats_or_spectra_toggle, 'value', lambda v: 'Statistics' in v):
                             
@@ -1514,15 +1642,31 @@ with ui.tab_panels(tabs,value='a').classes('w-full'):
                                         spectra_plot_vin, 'y', phs_vin_y_min, phs_vin_y_max
                                     ),
                                 ).classes('w-1/2').props('dense')
-                            with ui.row().classes('w-full justify-end'):
+                            with ui.row().classes('w-full justify-between'):
+                                ui.button(
+                                    'Auto adjust',
+                                    on_click=lambda: auto_adjust_scope_phs_axis_ranges(
+                                        spectra_plot_vin,
+                                        phs_min_vin,
+                                        phs_max_vin,
+                                        phs_vin_y_min,
+                                        phs_vin_y_max,
+                                        2**digitizer.ADC_bit_depth,
+                                    ),
+                                ).props('flat')
                                 ui.button('Close', on_click=spectra_vin_axis_dialog.close).props('flat')
-                        with ui.row().classes('w-full no-wrap items-center justify-center').bind_visibility_from(stats_or_spectra_toggle, 'value', lambda v: 'Pulse height spectra' in v):
-                            inv_spectra_switch_vin=ui.switch('PHS of inverted filter input',on_change=lambda:reset_spectra())
-                            ui.button(
-                                'Axis limits',
-                                icon='tune',
-                                on_click=spectra_vin_axis_dialog.open,
-                            ).props('dense outline')
+                        inv_spectra_switch_vin = add_scope_channel_controls(
+                            spectra_plot_vin,
+                            stats_or_spectra_toggle,
+                            'Pulse height spectra',
+                            lambda: open_scope_phs_axis_dialog(
+                                spectra_vin_axis_dialog,
+                                spectra_plot_vin,
+                                phs_vin_y_min,
+                                phs_vin_y_max,
+                            ),
+                            extra_control_factory=lambda: ui.switch('INV', on_change=lambda: reset_spectra()),
+                        )
 
                     #with ui.column().classes('w-1/2 no-wrap items-center justify-center'):
                         noise_spectrum_bins = np.fft.rfftfreq(
@@ -1587,19 +1731,19 @@ with ui.tab_panels(tabs,value='a').classes('w-full'):
                                     ),
                                 ).props('flat')
                                 ui.button('Close', on_click=noise_spectrum_vin_axis_dialog.close).props('flat')
-                        with ui.row().classes('w-full justify-center').bind_visibility_from(stats_or_spectra_toggle, 'value', lambda v: 'Noise spectrum' in v):
-                            ui.button(
-                                'Axis limits',
-                                icon='tune',
-                                on_click=lambda: open_scope_axis_dialog(
-                                    noise_spectrum_vin_axis_dialog,
-                                    noise_spectrum_plot_vin,
-                                    noise_vin_x_min,
-                                    noise_vin_x_max,
-                                    noise_vin_y_min,
-                                    noise_vin_y_max,
-                                ),
-                            ).props('dense outline')
+                        add_scope_channel_controls(
+                            noise_spectrum_plot_vin,
+                            stats_or_spectra_toggle,
+                            'Noise spectrum',
+                            lambda: open_scope_axis_dialog(
+                                noise_spectrum_vin_axis_dialog,
+                                noise_spectrum_plot_vin,
+                                noise_vin_x_min,
+                                noise_vin_x_max,
+                                noise_vin_y_min,
+                                noise_vin_y_max,
+                            ),
+                        )
 
                     with ui.column().classes('w-1/2 no-wrap items-center justify-center'):
 
@@ -1649,13 +1793,29 @@ with ui.tab_panels(tabs,value='a').classes('w-full'):
                                         analog_output_line_plot, 'y', filter_output_y_min, filter_output_y_max
                                     ),
                                 ).classes('w-1/2').props('dense')
-                            with ui.row().classes('w-full justify-end'):
+                            with ui.row().classes('w-full justify-between'):
+                                ui.button(
+                                    'Auto adjust',
+                                    on_click=lambda: auto_adjust_scope_axis_ranges(
+                                        analog_output_line_plot,
+                                        filter_output_x_min,
+                                        filter_output_x_max,
+                                        filter_output_y_min,
+                                        filter_output_y_max,
+                                    ),
+                                ).props('flat')
                                 ui.button('Close', on_click=filter_output_axis_dialog.close).props('flat')
-                        ui.button(
-                            'Axis limits',
-                            icon='tune',
-                            on_click=filter_output_axis_dialog.open,
-                        ).props('dense outline')
+                        add_scope_channel_controls(
+                            analog_output_line_plot,
+                            axis_limits_callback=lambda: open_scope_axis_dialog(
+                                filter_output_axis_dialog,
+                                analog_output_line_plot,
+                                filter_output_x_min,
+                                filter_output_x_max,
+                                filter_output_y_min,
+                                filter_output_y_max,
+                            ),
+                        )
 
                         with ui.row().classes('no-wrap items-center justify-center').bind_visibility_from(stats_or_spectra_toggle, 'value', lambda v: 'Statistics' in v):
                             
@@ -1680,6 +1840,16 @@ with ui.tab_panels(tabs,value='a').classes('w-full'):
                             "Micro-seconds",
                             "0/1",
                         )).classes('w-full').bind_visibility_from(stats_or_spectra_toggle, 'value', lambda v: 'Digital signals' in v)
+                        digital_line_plot.figure.update_layout(
+                            legend=dict(
+                                x=0.99,
+                                y=0.99,
+                                xanchor='right',
+                                yanchor='top',
+                                bgcolor='rgba(255,255,255,0.65)',
+                            )
+                        )
+                        digital_line_plot.update()
 
                         reset_spectra_button=ui.button(text='Reset spectra',on_click=lambda:digitizer.reset_pulse_height_spectrum(tube_number.value)).bind_visibility_from(stats_or_spectra_toggle, 'value', lambda v: 'A+B pulse height spectrum' in v)
                         spectra_plot_vout = ui.plotly(create_scope_line_figure(
@@ -1724,13 +1894,30 @@ with ui.tab_panels(tabs,value='a').classes('w-full'):
                                         spectra_plot_vout, 'y', phs_vout_y_min, phs_vout_y_max
                                     ),
                                 ).classes('w-1/2').props('dense')
-                            with ui.row().classes('w-full justify-end'):
+                            with ui.row().classes('w-full justify-between'):
+                                ui.button(
+                                    'Auto adjust',
+                                    on_click=lambda: auto_adjust_scope_phs_axis_ranges(
+                                        spectra_plot_vout,
+                                        phs_min_vout,
+                                        phs_max_vout,
+                                        phs_vout_y_min,
+                                        phs_vout_y_max,
+                                        2**digitizer.filter_output_bit_depth,
+                                    ),
+                                ).props('flat')
                                 ui.button('Close', on_click=spectra_vout_axis_dialog.close).props('flat')
-                        ui.button(
-                            'Axis limits',
-                            icon='tune',
-                            on_click=spectra_vout_axis_dialog.open,
-                        ).props('dense outline').bind_visibility_from(stats_or_spectra_toggle, 'value', lambda v: 'Pulse height spectra' in v)
+                        add_scope_channel_controls(
+                            spectra_plot_vout,
+                            stats_or_spectra_toggle,
+                            'Pulse height spectra',
+                            lambda: open_scope_phs_axis_dialog(
+                                spectra_vout_axis_dialog,
+                                spectra_plot_vout,
+                                phs_vout_y_min,
+                                phs_vout_y_max,
+                            ),
+                        )
 
                         noise_spectrum_plot_vout = ui.plotly(create_scope_line_figure(
                             noise_spectrum_bins,
@@ -1789,19 +1976,19 @@ with ui.tab_panels(tabs,value='a').classes('w-full'):
                                     ),
                                 ).props('flat')
                                 ui.button('Close', on_click=noise_spectrum_vout_axis_dialog.close).props('flat')
-                        with ui.row().classes('w-full justify-center').bind_visibility_from(stats_or_spectra_toggle, 'value', lambda v: 'Noise spectrum' in v):
-                            ui.button(
-                                'Axis limits',
-                                icon='tune',
-                                on_click=lambda: open_scope_axis_dialog(
-                                    noise_spectrum_vout_axis_dialog,
-                                    noise_spectrum_plot_vout,
-                                    noise_vout_x_min,
-                                    noise_vout_x_max,
-                                    noise_vout_y_min,
-                                    noise_vout_y_max,
-                                ),
-                            ).props('dense outline')
+                        add_scope_channel_controls(
+                            noise_spectrum_plot_vout,
+                            stats_or_spectra_toggle,
+                            'Noise spectrum',
+                            lambda: open_scope_axis_dialog(
+                                noise_spectrum_vout_axis_dialog,
+                                noise_spectrum_plot_vout,
+                                noise_vout_x_min,
+                                noise_vout_x_max,
+                                noise_vout_y_min,
+                                noise_vout_y_max,
+                            ),
+                        )
 
 
     # GUI menu "Electronic noise"
