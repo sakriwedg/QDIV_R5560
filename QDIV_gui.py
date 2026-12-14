@@ -62,6 +62,7 @@ ANALOG_MIN_LIST=[]
 NOISE_SPECTRUM_FREQUENCIES=np.array([])
 NOISE_SPECTRUM_INPUT=np.empty((2, 0))
 NOISE_SPECTRUM_OUTPUT=np.empty((2, 0))
+SINGLE_TUBE_GAUSSIAN_ROI=None
     
 # Digitizer object creation
 if config.debug_mode:
@@ -192,6 +193,26 @@ def stop_data_reader_thread():
 def purge_buffers(nb_of_reads=20):
     [read_data() for n in range(nb_of_reads)]
 
+
+def update_acquisition_projection_plots(data, x_title):
+    update_scope_plot(
+        ACQ_X_PROJECTION_PLOT,
+        np.arange(data.shape[1]),
+        [np.sum(data, axis=0)],
+        'X projection',
+        x_title,
+        'Summed intensity',
+    )
+    update_scope_plot(
+        ACQ_Y_PROJECTION_PLOT,
+        np.arange(1, data.shape[0] + 1),
+        [np.sum(data, axis=1)],
+        'Y projection',
+        'Tube number',
+        'Summed intensity',
+    )
+
+
 def update_acquisition_figures():
     global IM,PHS,PHS_A,PHS_B,COUNTS,LIST_DATA,ELAPSED_TIME,PH_VS_POSITION
     # Snapshot of the histograms being filled by the read-out thread : the figures are then
@@ -210,49 +231,47 @@ def update_acquisition_figures():
             PHS_fig=PHS_snapshot
             PH_vs_position_fig=PH_VS_POSITION_snapshot
         case True:
-            IM_fig=np.log(IM_snapshot)
-            PHS_fig=np.log(PHS_snapshot)
-            PH_vs_position_fig=np.log(PH_VS_POSITION_snapshot)
+            IM_fig=np.log(np.where(IM_snapshot > 0, IM_snapshot, np.nan))
+            PHS_fig=np.log(np.where(PHS_snapshot > 0, PHS_snapshot, np.nan))
+            PH_vs_position_fig=np.log(np.where(PH_VS_POSITION_snapshot > 0, PH_VS_POSITION_snapshot, np.nan))
+
+    color_label = 'Log intensity' if log_checkbox.value else 'Intensity'
 
     counts_per_second = f"{float(COUNTS_snapshot/ELAPSED_TIME):.2f} counts/s"
     total_counts = f"{int(COUNTS_snapshot)} counts"
 
     match acq_fig_selec_toggle.value:
         case 'Image':
-            ACQ_FIG1.figure=px.imshow(IM_fig,aspect=config.det.aspect_ratio,labels=dict(x="X channel", y="Y channel", color="Counts"))
+            acquisition_2d_view.set_visibility(True)
+            ACQ_FIG1.figure=px.imshow(
+                IM_fig,
+                x=np.arange(IM_fig.shape[1]),
+                y=np.arange(1, IM_fig.shape[0] + 1),
+                aspect=config.det.aspect_ratio,
+                labels=dict(x="X channel", y="Y channel", color=color_label),
+            )
             ACQ_FIG1.figure.update_layout(title={'text':counts_per_second + ' ; '   + total_counts,'x': 0.5})
             ACQ_FIG1.figure.update_xaxes(title='Tube length (a.u.)')
             ACQ_FIG1.figure.update_yaxes(title='Tube number')
-            ACQ_FIG1.set_visibility(True)
+            update_acquisition_projection_plots(IM_snapshot, 'Tube length (a.u.)')
             ACQ_FIG1.update()
         case 'Pulse Height Spectra':
-            match projection_checkbox.value:
-                case False:
-                    #print("NO PROJ")
-                    ACQ_PROJ.set_visibility(False)
-                    ACQ_FIG1.set_visibility(True)
-                    ACQ_FIG1.figure=px.imshow(PHS_fig,aspect=config.det.aspect_ratio,labels=dict(x="X channel", y="Y channel", color="Counts"))
-                    ACQ_FIG1.figure.update_layout(title={'text':counts_per_second + ' ; ' + total_counts,'x': 0.5})
-                    ACQ_FIG1.figure.update_xaxes(title='Bins')
-                    ACQ_FIG1.figure.update_yaxes(title='Tube number')
-                    #ACQ_FIG1.classes('w-full justify-center no-wrap')
-                case True:
-                    print(" PROJ")
-                    ACQ_FIG1.set_visibility(False)
-                    ACQ_PROJ.set_visibility(True)
-                    ax = ACQ_PROJ.figure.gca()
-                    for i, row in enumerate(PHS_snapshot):
-                        ax.plot(row)
-                    ax.tick_params(axis='x', labelsize=6) 
-                    ax.tick_params(axis='y', labelsize=6)
-                    ax.set_xlabel("Bins",fontsize=5)
-                    ax.set_ylabel("Counts", fontsize=5)
-                    #if acq_fig_selec_toggle.value:
-                    #     ax.update(yaxis_type="log")
-            ACQ_PROJ.update()
+            acquisition_2d_view.set_visibility(True)
+            ACQ_FIG1.figure=px.imshow(
+                PHS_fig,
+                x=np.arange(PHS_fig.shape[1]),
+                y=np.arange(1, PHS_fig.shape[0] + 1),
+                aspect=config.det.aspect_ratio,
+                labels=dict(x="X channel", y="Y channel", color=color_label),
+            )
+            ACQ_FIG1.figure.update_layout(title={'text':counts_per_second + ' ; ' + total_counts,'x': 0.5})
+            ACQ_FIG1.figure.update_xaxes(title='Bins')
+            ACQ_FIG1.figure.update_yaxes(title='Tube number')
+            update_acquisition_projection_plots(PHS_snapshot, 'Bins')
             ACQ_FIG1.update()
         case 'Single tube':
-            ACQ_FIG1.set_visibility(False)
+            acquisition_2d_view.set_visibility(False)
+            clear_single_tube_gaussian_roi()
             tube_index = int(tube_number.value - 1)
             update_scope_plot(
                 ACQ_FIG2,
@@ -277,11 +296,18 @@ def update_acquisition_figures():
             #TODO : log for 1D plots
             ACQ_FIG1.update()
         case 'Pulse height vs position':
-            ACQ_FIG1.set_visibility(True)
-            ACQ_FIG1.figure=px.imshow(PH_vs_position_fig,aspect=config.det.aspect_ratio,labels=dict(x="X channel", y="Y channel", color="Counts"))
+            acquisition_2d_view.set_visibility(True)
+            ACQ_FIG1.figure=px.imshow(
+                PH_vs_position_fig,
+                x=np.arange(PH_vs_position_fig.shape[1]),
+                y=np.arange(1, PH_vs_position_fig.shape[0] + 1),
+                aspect=config.det.aspect_ratio,
+                labels=dict(x="X channel", y="Y channel", color=color_label),
+            )
             ACQ_FIG1.figure.update_layout(title={'text':counts_per_second + ' ; ' + total_counts,'x': 0.5})
             ACQ_FIG1.figure.update_xaxes(title='Tube length [a.u.]')
-            ACQ_FIG1.figure.update_yaxes(title='Counts')
+            ACQ_FIG1.figure.update_yaxes(title='Tube number')
+            update_acquisition_projection_plots(PH_VS_POSITION_snapshot, 'Tube length [a.u.]')
             ACQ_FIG1.update()           
 
 def save_acquisition_files():
@@ -424,6 +450,168 @@ def update_scope_plot(plot, x, series, title, x_title, y_title):
         yaxis_title=y_title,
     )
     plot.update()
+
+
+def update_single_tube_gaussian_units():
+    factor = pixels_per_mm_input.value
+    center = gaussian_center_pixels.value
+    fwhm = gaussian_fwhm_pixels.value
+    if factor is None or center is None or fwhm is None:
+        gaussian_center_mm.value = None
+        gaussian_fwhm_mm.value = None
+        return
+    if not np.isfinite(factor) or factor <= 0:
+        gaussian_center_mm.value = None
+        gaussian_fwhm_mm.value = None
+        ui.notify('Pixels per mm must be positive', type='warning')
+        return
+    gaussian_center_mm.value = center / factor
+    gaussian_fwhm_mm.value = fwhm / factor
+
+
+def clear_single_tube_gaussian_fit():
+    if len(ACQ_FIG2.figure.data) > 1:
+        ACQ_FIG2.figure.data[1].visible = False
+        ACQ_FIG2.update()
+    gaussian_center_pixels.value = None
+    gaussian_fwhm_pixels.value = None
+    update_single_tube_gaussian_units()
+
+
+def clear_single_tube_gaussian_roi():
+    global SINGLE_TUBE_GAUSSIAN_ROI
+    clear_single_tube_gaussian_fit()
+    SINGLE_TUBE_GAUSSIAN_ROI = None
+    ACQ_FIG2.figure.update_layout(shapes=[])
+    gaussian_roi_label.text = 'Drag on the plot to choose a fit ROI; otherwise all pixels are used.'
+    ACQ_FIG2.update()
+
+
+def handle_single_tube_gaussian_roi_selection(event):
+    global SINGLE_TUBE_GAUSSIAN_ROI
+    selection = event.args or {}
+    selection_range = selection.get('range') or {}
+    x_range = selection_range.get('x')
+    if x_range is not None and len(x_range) == 2:
+        roi_min, roi_max = sorted(float(value) for value in x_range)
+    else:
+        points = selection.get('points', [])
+        selected_x = [
+            float(point['x'])
+            for point in points
+            if point.get('x') is not None and np.isfinite(point['x'])
+        ]
+        if len(selected_x) < 2:
+            ui.notify('Drag across the plot to select a fit ROI', type='warning')
+            return
+        roi_min, roi_max = min(selected_x), max(selected_x)
+
+    if not np.isfinite(roi_min) or not np.isfinite(roi_max) or roi_min >= roi_max:
+        ui.notify('The fit ROI must span a nonzero pixel range', type='warning')
+        return
+
+    clear_single_tube_gaussian_fit()
+    SINGLE_TUBE_GAUSSIAN_ROI = (roi_min, roi_max)
+    ACQ_FIG2.figure.update_layout(shapes=[
+        {
+            'type': 'line',
+            'x0': roi_min,
+            'x1': roi_min,
+            'xref': 'x',
+            'y0': 0,
+            'y1': 1,
+            'yref': 'paper',
+            'line': {'color': 'blue', 'dash': 'dash', 'width': 2},
+            'name': 'gaussian-fit-roi-min',
+        },
+        {
+            'type': 'line',
+            'x0': roi_max,
+            'x1': roi_max,
+            'xref': 'x',
+            'y0': 0,
+            'y1': 1,
+            'yref': 'paper',
+            'line': {'color': 'blue', 'dash': 'dash', 'width': 2},
+            'name': 'gaussian-fit-roi-max',
+        },
+    ])
+    gaussian_roi_label.text = f'Fit ROI: {roi_min:.1f} - {roi_max:.1f} px'
+    ACQ_FIG2.update()
+
+
+def fit_single_tube_gaussian():
+    trace = ACQ_FIG2.figure.data[0]
+    x = np.asarray(trace.x, dtype=float)
+    y = np.asarray(trace.y, dtype=float)
+    valid = np.isfinite(x) & np.isfinite(y) & (y > 0)
+    if SINGLE_TUBE_GAUSSIAN_ROI is not None:
+        roi_min, roi_max = SINGLE_TUBE_GAUSSIAN_ROI
+        valid &= (x >= roi_min) & (x <= roi_max)
+    if np.count_nonzero(valid) < 3 or np.unique(x[valid]).size < 3:
+        ui.notify('Gaussian fit requires at least three positive bins', type='warning')
+        clear_single_tube_gaussian_fit()
+        return
+
+    fit_x_data = x[valid]
+    fit_y_data = y[valid]
+    x_origin = fit_x_data[np.argmax(fit_y_data)]
+    try:
+        coefficients = np.polyfit(
+            fit_x_data - x_origin,
+            np.log(fit_y_data),
+            2,
+        )
+    except np.linalg.LinAlgError:
+        ui.notify('Gaussian fit could not be calculated', type='warning')
+        clear_single_tube_gaussian_fit()
+        return
+
+    quadratic, linear, _ = coefficients
+    if not np.isfinite(quadratic) or quadratic >= 0:
+        ui.notify('The data does not produce a Gaussian peak fit', type='warning')
+        clear_single_tube_gaussian_fit()
+        return
+
+    sigma = np.sqrt(-1 / (2 * quadratic))
+    center = x_origin - linear / (2 * quadratic)
+    fwhm = 2 * np.sqrt(2 * np.log(2)) * sigma
+    if (
+        not np.isfinite(center)
+        or not np.isfinite(fwhm)
+        or center < np.min(fit_x_data)
+        or center > np.max(fit_x_data)
+    ):
+        ui.notify('Gaussian fit returned invalid parameters', type='warning')
+        clear_single_tube_gaussian_fit()
+        return
+
+    fit_x = np.linspace(np.min(fit_x_data), np.max(fit_x_data), max(200, len(fit_x_data)))
+    with np.errstate(over='ignore', invalid='ignore'):
+        fit_y = np.exp(np.polyval(coefficients, fit_x - x_origin))
+    if not np.all(np.isfinite(fit_y)):
+        ui.notify('Gaussian fit returned invalid values', type='warning')
+        clear_single_tube_gaussian_fit()
+        return
+
+    if len(ACQ_FIG2.figure.data) > 1:
+        fit_trace = ACQ_FIG2.figure.data[1]
+        fit_trace.x = fit_x
+        fit_trace.y = fit_y
+        fit_trace.visible = True
+    else:
+        ACQ_FIG2.figure.add_scatter(
+            x=fit_x,
+            y=fit_y,
+            mode='lines',
+            name='Gaussian fit',
+            line={'color': 'red', 'dash': 'dash', 'width': 2},
+        )
+
+    gaussian_center_pixels.value = float(center)
+    gaussian_fwhm_pixels.value = float(fwhm)
+    update_single_tube_gaussian_units()
+    ACQ_FIG2.update()
 
 
 def set_single_tube_spectrum_channels(plot, visible_channels):
@@ -1539,19 +1727,63 @@ with ui.tab_panels(tabs,value='a').classes('w-full'):
                 acq_fig_selec_toggle = ui.toggle(['Image','Pulse Height Spectra','Single tube','Pulse height vs position'], value='Image',on_change=update_acquisition_figures).classes('justify-center no-wrap')
                 with ui.row().classes('w-full justify-end no-wrap items-center'): 
                     tube_number=ui.number(label='Tube number', min=1,max=config.det.nb_of_tubes,value=1, format='%d',on_change=update_acquisition_figures).classes('w-1/8 mx-auto justify-center no-wrap').bind_visibility_from(acq_fig_selec_toggle, 'value', lambda v: 'Single tube' in v)
-                    projection_checkbox = ui.checkbox('Projection',value=False,on_change=update_acquisition_figures).bind_visibility_from(acq_fig_selec_toggle, 'value', lambda v: 'Pulse Height Spectra' in v)
-                    log_checkbox=ui.checkbox('log',value=False,on_change=update_acquisition_figures).bind_visibility_from(
-                        acq_fig_selec_toggle, 'value', lambda value: value != 'Single tube'
-                    )
-                fig=px.imshow(np.ones([config.det.nb_of_tubes,config.nb_of_pixels_per_tube]),aspect=config.det.aspect_ratio,labels=dict(x="X channel", y="Y channel", color="Counts"))
+                fig=px.imshow(
+                    np.ones([config.det.nb_of_tubes, config.nb_of_pixels_per_tube]),
+                    x=np.arange(config.nb_of_pixels_per_tube),
+                    y=np.arange(1, config.det.nb_of_tubes + 1),
+                    aspect=config.det.aspect_ratio,
+                    labels=dict(x="X channel", y="Y channel", color="Counts"),
+                )
                 
                 with ui.column().classes('w-full justify-center no-wrap items-center'):
 
                     with ui.row().classes('w-full justify-center no-wrap items-center'):       
-                        ACQ_FIG1=ui.plotly(fig).classes('w-full wrap justify-center')
-                        #ACQ_FIG2=ui.plotly(fig).classes('w-full justify-center wrap').bind_visibility_from(acq_fig_selec_toggle, 'value', lambda v: 'Image'  in v)
-                        
-                        ACQ_PROJ=ui.matplotlib(figsize=(3, 2)).bind_visibility_from(acq_fig_selec_toggle, 'value', lambda v: 'Pulse Height Spectra' in v).classes('w-1/2 justify-center no-wrap')                   
+                        with ui.column().classes('w-full min-w-0') as acquisition_2d_view:
+                            ACQ_FIG1=ui.plotly(fig).classes('w-full wrap justify-center')
+                            open_acquisition_2d_axis_dialog = create_plot_axis_dialog(
+                                ACQ_FIG1, '2D plot axis limits'
+                            )
+                            with ui.row().classes('w-full no-wrap justify-center items-center'):
+                                log_checkbox = ui.checkbox(
+                                    'Log intensity',
+                                    value=False,
+                                    on_change=update_acquisition_figures,
+                                )
+                                acq_x_projection_checkbox = ui.checkbox('X projection', value=False)
+                                acq_y_projection_checkbox = ui.checkbox('Y projection', value=False)
+                                ui.button(
+                                    'Axis limits',
+                                    icon='tune',
+                                    on_click=open_acquisition_2d_axis_dialog,
+                                ).props('dense outline')
+                            with ui.row().classes('w-full no-wrap justify-center items-center'):
+                                ACQ_X_PROJECTION_PLOT = ui.plotly(create_scope_line_figure(
+                                    range(config.nb_of_pixels_per_tube),
+                                    [np.zeros(config.nb_of_pixels_per_tube)],
+                                    ['Projection'],
+                                    'X projection',
+                                    'X',
+                                    'Summed intensity',
+                                )).bind_visibility_from(
+                                    acq_x_projection_checkbox, 'value'
+                                ).classes('w-1/2 min-w-0')
+                                ACQ_Y_PROJECTION_PLOT = ui.plotly(create_scope_line_figure(
+                                    range(1, config.det.nb_of_tubes + 1),
+                                    [np.zeros(config.det.nb_of_tubes)],
+                                    ['Projection'],
+                                    'Y projection',
+                                    'Tube number',
+                                    'Summed intensity',
+                                )).bind_visibility_from(
+                                    acq_y_projection_checkbox, 'value'
+                                ).classes('w-1/2 min-w-0')
+                                ACQ_X_PROJECTION_PLOT.figure.update_layout(showlegend=False)
+                                ACQ_Y_PROJECTION_PLOT.figure.update_layout(showlegend=False)
+                                update_acquisition_projection_plots(
+                                    np.ones((config.det.nb_of_tubes, config.nb_of_pixels_per_tube)),
+                                    'Tube length (a.u.)',
+                                )
+
                         with ui.column().classes('w-1/2 min-w-0 no-wrap items-center justify-center').bind_visibility_from(
                             acq_fig_selec_toggle, 'value', lambda v: 'Single tube' in v
                         ):
@@ -1563,6 +1795,12 @@ with ui.tab_panels(tabs,value='a').classes('w-full'):
                                 'Tube length (a.u.)',
                                 'Counts',
                             )).classes('w-full no-wrap items-center justify-center')
+                            ACQ_FIG2.figure.update_layout(dragmode='select')
+                            ACQ_FIG2.update()
+                            ACQ_FIG2.on(
+                                'plotly_selected',
+                                handle_single_tube_gaussian_roi_selection,
+                            )
                             open_acq_position_axis_dialog = create_plot_axis_dialog(
                                 ACQ_FIG2, 'Single tube position axis limits'
                             )
@@ -1579,6 +1817,48 @@ with ui.tab_panels(tabs,value='a').classes('w-full'):
                                     icon='tune',
                                     on_click=open_acq_position_axis_dialog,
                                 ).props('dense outline')
+                            with ui.row().classes('w-full no-wrap justify-center items-center'):
+                                ui.button(
+                                    'Fit Gaussian',
+                                    on_click=fit_single_tube_gaussian,
+                                ).props('dense outline').classes('w-1/4')
+                                gaussian_center_pixels = ui.number(
+                                    label='Centre [px]',
+                                    value=None,
+                                    format='%.2f',
+                                ).props('readonly dense').classes('w-1/3')
+                                gaussian_fwhm_pixels = ui.number(
+                                    label='FWHM [px]',
+                                    value=None,
+                                    format='%.2f',
+                                ).props('readonly dense').classes('w-1/3')
+                            with ui.row().classes('w-full no-wrap justify-center items-center'):
+                                pixels_per_mm_input = ui.number(
+                                    label='Pixels per mm',
+                                    value=None,
+                                    min=0,
+                                    step=0.1,
+                                    format='%.3f',
+                                    on_change=update_single_tube_gaussian_units,
+                                ).classes('w-1/3')
+                                gaussian_center_mm = ui.number(
+                                    label='Centre [mm]',
+                                    value=None,
+                                    format='%.3f',
+                                ).props('readonly dense').classes('w-1/3')
+                                gaussian_fwhm_mm = ui.number(
+                                    label='FWHM [mm]',
+                                    value=None,
+                                    format='%.3f',
+                                ).props('readonly dense').classes('w-1/3')
+                            with ui.row().classes('w-full no-wrap justify-between items-center'):
+                                gaussian_roi_label = ui.label(
+                                    'Drag on the plot to choose a fit ROI; otherwise all pixels are used.'
+                                ).classes('text-caption')
+                                ui.button(
+                                    'Clear ROI',
+                                    on_click=clear_single_tube_gaussian_roi,
+                                ).props('flat dense')
                         
                         with ui.column().classes('w-1/2 min-w-0 no-wrap items-center justify-center').bind_visibility_from(
                             acq_fig_selec_toggle, 'value', lambda v: 'Single tube' in v
