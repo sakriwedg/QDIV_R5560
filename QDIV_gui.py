@@ -252,17 +252,32 @@ def update_acquisition_figures():
             ACQ_PROJ.update()
             ACQ_FIG1.update()
         case 'Single tube':
-            ACQ_FIG2.push(range(config.nb_of_pixels_per_tube),[IM_snapshot[int(tube_number.value-1),:]])
             ACQ_FIG1.set_visibility(False)
-            ACQ_FIG3.push(range(config.nb_of_bins_in_spectrum),[PHS_snapshot[int(tube_number.value-1),:],PHS_A_snapshot[int(tube_number.value-1),:],PHS_B_snapshot[int(tube_number.value-1),:]])
-            # if acq_fig_selec_toggle.value:
-            #     ACQ_FIG2.fig.update(yaxis_type="log")
-            #     ACQ_FIG3.fig.update(yaxis_type="log")
+            tube_index = int(tube_number.value - 1)
+            update_scope_plot(
+                ACQ_FIG2,
+                range(config.nb_of_pixels_per_tube),
+                [IM_snapshot[tube_index, :]],
+                "Counts",
+                "Tube length (a.u.)",
+                "Counts",
+            )
+            update_scope_plot(
+                ACQ_FIG3,
+                range(config.nb_of_bins_in_spectrum),
+                [
+                    PHS_snapshot[tube_index, :],
+                    PHS_A_snapshot[tube_index, :],
+                    PHS_B_snapshot[tube_index, :],
+                ],
+                "Pulse Height Spectra",
+                "Bins",
+                "Counts",
+            )
             #TODO : log for 1D plots
-            ACQ_FIG3.update()
-            ACQ_FIG2.update()
             ACQ_FIG1.update()
         case 'Pulse height vs position':
+            ACQ_FIG1.set_visibility(True)
             ACQ_FIG1.figure=px.imshow(PH_vs_position_fig,aspect=config.det.aspect_ratio,labels=dict(x="X channel", y="Y channel", color="Counts"))
             ACQ_FIG1.figure.update_layout(title={'text':counts_per_second + ' ; ' + total_counts,'x': 0.5})
             ACQ_FIG1.figure.update_xaxes(title='Tube length [a.u.]')
@@ -399,14 +414,22 @@ def create_scope_line_figure(x, series, series_names, title, x_title, y_title):
 
 
 def update_scope_plot(plot, x, series, title, x_title, y_title):
+    x_values = np.asarray(x)
     for trace, values in zip(plot.figure.data, series):
-        trace.x = x
+        trace.x = x_values
         trace.y = values
     plot.figure.update_layout(
         title={'text': title, 'x': 0.5},
         xaxis_title=x_title,
         yaxis_title=y_title,
     )
+    plot.update()
+
+
+def set_single_tube_spectrum_channels(plot, visible_channels):
+    plot.figure.update_layout(legend=dict(itemclick=False, itemdoubleclick=False))
+    for trace, visible in zip(plot.figure.data, visible_channels):
+        trace.visible = visible
     plot.update()
 
 
@@ -526,7 +549,28 @@ def update_scope_axis_range(plot, axis, min_input, max_input):
     if minimum is None or maximum is None:
         plot.figure.update_layout(**{axis_name: {'autorange': True}})
     else:
-        plot.figure.update_layout(**{axis_name: {'range': [minimum, maximum], 'autorange': False}})
+        axis_layout = getattr(plot.figure.layout, axis_name)
+        axis_range = [minimum, maximum]
+        if axis_layout.type == 'log':
+            if minimum <= 0 or maximum <= 0:
+                ui.notify(f'{axis.upper()} limits must be positive for a log scale', type='warning')
+                return
+            axis_range = np.log10(axis_range).tolist()
+        plot.figure.update_layout(**{axis_name: {'range': axis_range, 'autorange': False}})
+    plot.update()
+
+
+def set_plot_y_scale(plot, logarithmic):
+    plot.figure.update_yaxes(
+        type='log' if logarithmic else 'linear',
+        autorange=True,
+        range=None,
+    )
+    for trace in plot.figure.data:
+        if trace.name in ('Ch A', 'Ch B'):
+            trace.mode = 'lines+markers' if logarithmic else 'lines'
+            if logarithmic:
+                trace.marker.size = 4
     plot.update()
 
 
@@ -542,6 +586,8 @@ def auto_adjust_scope_axis_ranges(plot, x_min_input, x_max_input, y_min_input, y
 def get_scope_axis_limits(plot, axis):
     axis_layout = getattr(plot.figure.layout, f'{axis}axis')
     if axis_layout.range is not None and axis_layout.autorange is not True:
+        if axis_layout.type == 'log':
+            return tuple(float(10 ** value) for value in axis_layout.range)
         return axis_layout.range[0], axis_layout.range[1]
 
     values = []
@@ -550,7 +596,10 @@ def get_scope_axis_limits(plot, axis):
             continue
         trace_values = getattr(trace, axis)
         if trace_values is not None:
-            values.extend(np.asarray(trace_values, dtype=float).ravel())
+            trace_values = np.asarray(trace_values, dtype=float).ravel()
+            if axis_layout.type == 'log':
+                trace_values = trace_values[trace_values > 0]
+            values.extend(trace_values)
 
     finite_values = np.asarray(values, dtype=float)
     finite_values = finite_values[np.isfinite(finite_values)]
@@ -560,6 +609,8 @@ def get_scope_axis_limits(plot, axis):
     minimum = float(np.min(finite_values))
     maximum = float(np.max(finite_values))
     if minimum == maximum:
+        if axis_layout.type == 'log':
+            return minimum / 1.05, maximum * 1.05
         padding = max(abs(minimum) * 0.05, 1.0)
         return minimum - padding, maximum + padding
     return minimum, maximum
@@ -568,11 +619,105 @@ def get_scope_axis_limits(plot, axis):
 def open_scope_axis_dialog(dialog, plot, x_min_input, x_max_input, y_min_input, y_max_input):
     x_min_input.value, x_max_input.value = get_scope_axis_limits(plot, 'x')
     y_min_input.value, y_max_input.value = get_scope_axis_limits(plot, 'y')
+    enable_axis_limit_dialog_drag()
     dialog.open()
+
+
+def enable_axis_limit_dialog_drag():
+    ui.run_javascript("""
+        if (window.axisLimitDialogDragInstalled) return;
+        window.axisLimitDialogDragInstalled = true;
+        document.addEventListener('pointerdown', (event) => {
+            if (event.button !== 0) return;
+            const handle = event.target.closest('.axis-limit-dialog-handle');
+            const card = handle?.closest('.axis-limit-dialog');
+            if (!card) return;
+
+            const rect = card.getBoundingClientRect();
+            const offsetX = Number(card.dataset.dragX || 0);
+            const offsetY = Number(card.dataset.dragY || 0);
+            const baseLeft = rect.left - offsetX;
+            const baseTop = rect.top - offsetY;
+            const startX = event.clientX;
+            const startY = event.clientY;
+
+            event.preventDefault();
+            const move = (moveEvent) => {
+                const minX = -baseLeft;
+                const minY = -baseTop;
+                const maxX = Math.max(minX, window.innerWidth - rect.width - baseLeft);
+                const maxY = Math.max(minY, window.innerHeight - rect.height - baseTop);
+                const dragX = Math.min(maxX, Math.max(minX, offsetX + moveEvent.clientX - startX));
+                const dragY = Math.min(maxY, Math.max(minY, offsetY + moveEvent.clientY - startY));
+                card.dataset.dragX = dragX;
+                card.dataset.dragY = dragY;
+                card.style.transform = `translate(${dragX}px, ${dragY}px)`;
+            };
+            const stop = () => {
+                document.removeEventListener('pointermove', move);
+                document.removeEventListener('pointerup', stop);
+                document.removeEventListener('pointercancel', stop);
+            };
+            document.addEventListener('pointermove', move);
+            document.addEventListener('pointerup', stop, {once: true});
+            document.addEventListener('pointercancel', stop, {once: true});
+        });
+    """)
+
+
+def create_plot_axis_dialog(plot, title):
+    with ui.dialog() as dialog, ui.card().classes('w-80 axis-limit-dialog'):
+        ui.label(title).classes('axis-limit-dialog-handle cursor-move select-none')
+        with ui.row().classes('w-full no-wrap'):
+            x_min_input = ui.number(
+                label='X min',
+                value=None,
+                format='%.2f',
+                on_change=lambda: update_scope_axis_range(
+                    plot, 'x', x_min_input, x_max_input
+                ),
+            ).classes('w-1/2').props('dense')
+            x_max_input = ui.number(
+                label='X max',
+                value=None,
+                format='%.2f',
+                on_change=lambda: update_scope_axis_range(
+                    plot, 'x', x_min_input, x_max_input
+                ),
+            ).classes('w-1/2').props('dense')
+        with ui.row().classes('w-full no-wrap'):
+            y_min_input = ui.number(
+                label='Y min',
+                value=None,
+                format='%.2f',
+                on_change=lambda: update_scope_axis_range(
+                    plot, 'y', y_min_input, y_max_input
+                ),
+            ).classes('w-1/2').props('dense')
+            y_max_input = ui.number(
+                label='Y max',
+                value=None,
+                format='%.2f',
+                on_change=lambda: update_scope_axis_range(
+                    plot, 'y', y_min_input, y_max_input
+                ),
+            ).classes('w-1/2').props('dense')
+        with ui.row().classes('w-full justify-between'):
+            ui.button(
+                'Auto adjust',
+                on_click=lambda: auto_adjust_scope_axis_ranges(
+                    plot, x_min_input, x_max_input, y_min_input, y_max_input
+                ),
+            ).props('flat')
+            ui.button('Close', on_click=dialog.close).props('flat')
+    return lambda: open_scope_axis_dialog(
+        dialog, plot, x_min_input, x_max_input, y_min_input, y_max_input
+    )
 
 
 def open_scope_phs_axis_dialog(dialog, plot, y_min_input, y_max_input):
     y_min_input.value, y_max_input.value = get_scope_axis_limits(plot, 'y')
+    enable_axis_limit_dialog_drag()
     dialog.open()
 
 
@@ -718,6 +863,12 @@ def save_traces(combined_array):
 
 def update_scope_notification(message, timeout):
     global SCOPE_NOTIFICATION
+    normalized_message = message.strip().lower()
+    is_no_trigger = normalized_message.startswith('no trigger')
+    notification_type = 'negative' if is_no_trigger else None
+    notification_color = 'red' if is_no_trigger else None
+    if normalized_message in ('traces updated', 'traces are updated'):
+        notification_color = 'grey-7'
     if SCOPE_NOTIFICATION is None:
         SCOPE_NOTIFICATION = ui.notification(
             message,
@@ -725,11 +876,15 @@ def update_scope_notification(message, timeout):
             group=False,
             spinner=True,
             position='bottom-left',
+            type=notification_type,
+            color=notification_color,
             on_dismiss=clear_scope_notification,
         )
     else:
         SCOPE_NOTIFICATION.message = message
         SCOPE_NOTIFICATION.timeout = timeout
+        SCOPE_NOTIFICATION.type = notification_type
+        SCOPE_NOTIFICATION.color = notification_color
         SCOPE_NOTIFICATION.update()
 
 
@@ -1383,29 +1538,123 @@ with ui.tab_panels(tabs,value='a').classes('w-full'):
                 
                 acq_fig_selec_toggle = ui.toggle(['Image','Pulse Height Spectra','Single tube','Pulse height vs position'], value='Image',on_change=update_acquisition_figures).classes('justify-center no-wrap')
                 with ui.row().classes('w-full justify-end no-wrap items-center'): 
-                    tube_number=ui.number(label='Tube number', min=1,max=config.det.nb_of_tubes,value=1, format='%d',on_change=update_acquisition_figures).classes('w-1/8 justify-center no-wrap').bind_visibility_from(acq_fig_selec_toggle, 'value', lambda v: 'Single tube' in v)
+                    tube_number=ui.number(label='Tube number', min=1,max=config.det.nb_of_tubes,value=1, format='%d',on_change=update_acquisition_figures).classes('w-1/8 mx-auto justify-center no-wrap').bind_visibility_from(acq_fig_selec_toggle, 'value', lambda v: 'Single tube' in v)
                     projection_checkbox = ui.checkbox('Projection',value=False,on_change=update_acquisition_figures).bind_visibility_from(acq_fig_selec_toggle, 'value', lambda v: 'Pulse Height Spectra' in v)
-                    log_checkbox=ui.checkbox('log',value=False,on_change=update_acquisition_figures)
+                    log_checkbox=ui.checkbox('log',value=False,on_change=update_acquisition_figures).bind_visibility_from(
+                        acq_fig_selec_toggle, 'value', lambda value: value != 'Single tube'
+                    )
                 fig=px.imshow(np.ones([config.det.nb_of_tubes,config.nb_of_pixels_per_tube]),aspect=config.det.aspect_ratio,labels=dict(x="X channel", y="Y channel", color="Counts"))
                 
                 with ui.column().classes('w-full justify-center no-wrap items-center'):
 
                     with ui.row().classes('w-full justify-center no-wrap items-center'):       
-                        ACQ_FIG1=ui.plotly(fig).classes('w-full wrap justify-center').bind_visibility_from(acq_fig_selec_toggle, 'value', lambda v: 'Image' or 'Pulse Height Spectra' in v)
+                        ACQ_FIG1=ui.plotly(fig).classes('w-full wrap justify-center')
                         #ACQ_FIG2=ui.plotly(fig).classes('w-full justify-center wrap').bind_visibility_from(acq_fig_selec_toggle, 'value', lambda v: 'Image'  in v)
                         
                         ACQ_PROJ=ui.matplotlib(figsize=(3, 2)).bind_visibility_from(acq_fig_selec_toggle, 'value', lambda v: 'Pulse Height Spectra' in v).classes('w-1/2 justify-center no-wrap')                   
-                        ACQ_FIG2 = ui.line_plot(n=1, limit=config.nb_of_pixels_per_tube,update_every=config.GUI_refresh_period)\
-                                .with_legend(['Ch A', 'Ch B'], loc='upper right', ncol=1).bind_visibility_from(acq_fig_selec_toggle, 'value', lambda v: 'Single tube' in v).classes('w-1/2 no-wrap items-center justify-center')
-                        ACQ_FIG2.fig.suptitle('Counts')
-                        ACQ_FIG2.fig.supxlabel("Tube length (a.u.)")
-                        ACQ_FIG2.fig.supylabel('Counts')
+                        with ui.column().classes('w-1/2 min-w-0 no-wrap items-center justify-center').bind_visibility_from(
+                            acq_fig_selec_toggle, 'value', lambda v: 'Single tube' in v
+                        ):
+                            ACQ_FIG2 = ui.plotly(create_scope_line_figure(
+                                range(config.nb_of_pixels_per_tube),
+                                [np.zeros(config.nb_of_pixels_per_tube)],
+                                ['Counts'],
+                                'Counts',
+                                'Tube length (a.u.)',
+                                'Counts',
+                            )).classes('w-full no-wrap items-center justify-center')
+                            open_acq_position_axis_dialog = create_plot_axis_dialog(
+                                ACQ_FIG2, 'Single tube position axis limits'
+                            )
+                            with ui.row().classes('w-full no-wrap justify-center items-center'):
+                                ui.switch(
+                                    'Log Y',
+                                    value=False,
+                                    on_change=lambda event: set_plot_y_scale(
+                                        ACQ_FIG2, event.value
+                                    ),
+                                )
+                                ui.button(
+                                    'Axis limits',
+                                    icon='tune',
+                                    on_click=open_acq_position_axis_dialog,
+                                ).props('dense outline')
                         
-                        ACQ_FIG3 = ui.line_plot(n=3, limit=config.nb_of_bins_in_spectrum,update_every=config.GUI_refresh_period)\
-                                .with_legend(['Ch A + Ch B', 'Ch A','Ch B'], loc='upper right', ncol=1).bind_visibility_from(acq_fig_selec_toggle, 'value', lambda v: 'Single tube' in v).classes('w-1/2 no-wrap items-center justify-center')
-                        ACQ_FIG3.fig.suptitle('Pulse Height Spectra')
-                        ACQ_FIG3.fig.supxlabel("Bins")
-                        ACQ_FIG3.fig.supylabel("Counts")
+                        with ui.column().classes('w-1/2 min-w-0 no-wrap items-center justify-center').bind_visibility_from(
+                            acq_fig_selec_toggle, 'value', lambda v: 'Single tube' in v
+                        ):
+                            ACQ_FIG3 = ui.plotly(create_scope_line_figure(
+                                range(config.nb_of_bins_in_spectrum),
+                                [
+                                    np.zeros(config.nb_of_bins_in_spectrum),
+                                    np.zeros(config.nb_of_bins_in_spectrum),
+                                    np.zeros(config.nb_of_bins_in_spectrum),
+                                ],
+                                ['Ch A + Ch B', 'Ch A', 'Ch B'],
+                                'Pulse Height Spectra',
+                                'Bins',
+                                'Counts',
+                            )).classes('w-full no-wrap items-center justify-center')
+                            open_acq_spectrum_axis_dialog = create_plot_axis_dialog(
+                                ACQ_FIG3, 'Single tube pulse-height axis limits'
+                            )
+                            with ui.row().classes('w-full no-wrap justify-center'):
+                                acq_single_tube_ch_a = ui.checkbox(
+                                    'Ch A',
+                                    value=False,
+                                    on_change=lambda: set_single_tube_spectrum_channels(
+                                        ACQ_FIG3,
+                                        (
+                                            acq_single_tube_ch_ab.value,
+                                            acq_single_tube_ch_a.value,
+                                            acq_single_tube_ch_b.value,
+                                        ),
+                                    ),
+                                )
+                                acq_single_tube_ch_b = ui.checkbox(
+                                    'Ch B',
+                                    value=False,
+                                    on_change=lambda: set_single_tube_spectrum_channels(
+                                        ACQ_FIG3,
+                                        (
+                                            acq_single_tube_ch_ab.value,
+                                            acq_single_tube_ch_a.value,
+                                            acq_single_tube_ch_b.value,
+                                        ),
+                                    ),
+                                )
+                                acq_single_tube_ch_ab = ui.checkbox(
+                                    'Ch A + Ch B',
+                                    value=True,
+                                    on_change=lambda: set_single_tube_spectrum_channels(
+                                        ACQ_FIG3,
+                                        (
+                                            acq_single_tube_ch_ab.value,
+                                            acq_single_tube_ch_a.value,
+                                            acq_single_tube_ch_b.value,
+                                        ),
+                                    ),
+                                )
+                                ui.switch(
+                                    'Log Y',
+                                    value=False,
+                                    on_change=lambda event: set_plot_y_scale(
+                                        ACQ_FIG3, event.value
+                                    ),
+                                )
+                                ui.button(
+                                    'Axis limits',
+                                    icon='tune',
+                                    on_click=open_acq_spectrum_axis_dialog,
+                                ).props('dense outline')
+                            set_single_tube_spectrum_channels(
+                                ACQ_FIG3,
+                                (
+                                    acq_single_tube_ch_ab.value,
+                                    acq_single_tube_ch_a.value,
+                                    acq_single_tube_ch_b.value,
+                                ),
+                            )
 
     # GUI tab "Oscilloscope"
     with ui.tab_panel('o'):
@@ -1527,8 +1776,8 @@ with ui.tab_panels(tabs,value='a').classes('w-full'):
                             "mV",
                         )).classes('w-full')
 
-                        with ui.dialog() as filter_input_axis_dialog, ui.card().classes('w-80'):
-                            ui.label('Filter input axis limits')
+                        with ui.dialog() as filter_input_axis_dialog, ui.card().classes('w-80 axis-limit-dialog'):
+                            ui.label('Filter input axis limits').classes('axis-limit-dialog-handle cursor-move select-none')
                             with ui.row().classes('w-full no-wrap'):
                                 filter_input_x_min = ui.number(
                                     label='X min',
@@ -1610,8 +1859,8 @@ with ui.tab_panels(tabs,value='a').classes('w-full'):
                             "Counts",
                         )).classes('w-full justify-center no-wrap').bind_visibility_from(stats_or_spectra_toggle, 'value', lambda v: 'Pulse height spectra' in v)
 
-                        with ui.dialog() as spectra_vin_axis_dialog, ui.card().classes('w-80'):
-                            ui.label('Filter input spectrum limits')
+                        with ui.dialog() as spectra_vin_axis_dialog, ui.card().classes('w-80 axis-limit-dialog'):
+                            ui.label('Filter input spectrum limits').classes('axis-limit-dialog-handle cursor-move select-none')
                             with ui.row().classes('w-full no-wrap'):
                                 phs_min_vin = ui.number(
                                     label='X min (ADU)',
@@ -1683,8 +1932,8 @@ with ui.tab_panels(tabs,value='a').classes('w-full'):
                             "Power",
                         )).classes('w-full').bind_visibility_from(stats_or_spectra_toggle, 'value', lambda v: 'Noise spectrum' in v)
 
-                        with ui.dialog() as noise_spectrum_vin_axis_dialog, ui.card().classes('w-80 items-center'):
-                            ui.label('Filter input noise spectrum limits').classes('w-full text-center')
+                        with ui.dialog() as noise_spectrum_vin_axis_dialog, ui.card().classes('w-80 items-center axis-limit-dialog'):
+                            ui.label('Filter input noise spectrum limits').classes('w-full text-center axis-limit-dialog-handle cursor-move select-none')
                             with ui.row().classes('w-full no-wrap justify-center'):
                                 noise_vin_x_min = ui.number(
                                     label='X min (Hz)',
@@ -1757,8 +2006,8 @@ with ui.tab_panels(tabs,value='a').classes('w-full'):
                             "ADU",
                         )).classes('w-full')
 
-                        with ui.dialog() as filter_output_axis_dialog, ui.card().classes('w-80'):
-                            ui.label('Filter output axis limits')
+                        with ui.dialog() as filter_output_axis_dialog, ui.card().classes('w-80 axis-limit-dialog'):
+                            ui.label('Filter output axis limits').classes('axis-limit-dialog-handle cursor-move select-none')
                             with ui.row().classes('w-full no-wrap'):
                                 filter_output_x_min = ui.number(
                                     label='X min',
@@ -1862,8 +2111,8 @@ with ui.tab_panels(tabs,value='a').classes('w-full'):
                         )).classes('w-full justify-center no-wrap').bind_visibility_from(stats_or_spectra_toggle, 'value', lambda v: 'Pulse height spectra' in v)
 
 
-                        with ui.dialog() as spectra_vout_axis_dialog, ui.card().classes('w-80'):
-                            ui.label('Filter output spectrum limits')
+                        with ui.dialog() as spectra_vout_axis_dialog, ui.card().classes('w-80 axis-limit-dialog'):
+                            ui.label('Filter output spectrum limits').classes('axis-limit-dialog-handle cursor-move select-none')
                             with ui.row().classes('w-full no-wrap'):
                                 phs_min_vout = ui.number(
                                     label='X min (ADU)',
@@ -1928,8 +2177,8 @@ with ui.tab_panels(tabs,value='a').classes('w-full'):
                             "Power",
                         )).classes('w-full').bind_visibility_from(stats_or_spectra_toggle, 'value', lambda v: 'Noise spectrum' in v)
 
-                        with ui.dialog() as noise_spectrum_vout_axis_dialog, ui.card().classes('w-80 items-center'):
-                            ui.label('Filter output noise spectrum limits').classes('w-full text-center')
+                        with ui.dialog() as noise_spectrum_vout_axis_dialog, ui.card().classes('w-80 items-center axis-limit-dialog'):
+                            ui.label('Filter output noise spectrum limits').classes('w-full text-center axis-limit-dialog-handle cursor-move select-none')
                             with ui.row().classes('w-full no-wrap justify-center'):
                                 noise_vout_x_min = ui.number(
                                     label='X min (Hz)',
