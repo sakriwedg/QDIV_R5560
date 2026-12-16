@@ -215,6 +215,71 @@ def update_acquisition_projection_plots(data, x_title):
     )
 
 
+def get_acquisition_image_color_range(image_data, minimum_percent, maximum_percent):
+    finite_values = np.asarray(image_data, dtype=float)
+    finite_values = finite_values[np.isfinite(finite_values)]
+    if finite_values.size == 0:
+        return None, None
+
+    minimum = float(np.min(finite_values))
+    maximum = float(np.max(finite_values))
+    if minimum == maximum:
+        return None, None
+    value_range = maximum - minimum
+    return (
+        minimum + value_range * minimum_percent / 100,
+        minimum + value_range * maximum_percent / 100,
+    )
+
+
+def get_acquisition_phs_weighted_means(spectra):
+    spectra = np.asarray(spectra, dtype=float)
+    bin_numbers = np.arange(spectra.shape[1])
+    total_counts = np.sum(spectra, axis=1)
+    weighted_counts = np.sum(spectra * bin_numbers, axis=1)
+    return np.divide(
+        weighted_counts,
+        total_counts,
+        out=np.full(total_counts.shape, np.nan, dtype=float),
+        where=total_counts > 0,
+    )
+
+
+def get_acquisition_phs_mean_deviations(spectra):
+    weighted_means = get_acquisition_phs_weighted_means(spectra)
+    valid_means = weighted_means[np.isfinite(weighted_means)]
+    mean_pulse_height = np.mean(valid_means) if valid_means.size else 0
+    if mean_pulse_height <= 0:
+        return np.full(weighted_means.shape, np.nan, dtype=float)
+    return (weighted_means - mean_pulse_height) / mean_pulse_height * 100
+
+
+def create_acquisition_phs_mean_plot(spectra, show_mean_deviation=False):
+    weighted_means = get_acquisition_phs_weighted_means(spectra)
+    if show_mean_deviation:
+        plotted_values = get_acquisition_phs_mean_deviations(spectra)
+        y_title = 'Percentage deviation [%]'
+        title = 'Percentage deviation of mean pulse height'
+    else:
+        plotted_values = weighted_means
+        y_title = 'Mean pulse height [bin]'
+        title = 'Mean pulse height per tube'
+
+    figure = px.line(
+        x=np.arange(1, plotted_values.size + 1),
+        y=plotted_values,
+        markers=True,
+        labels={'x': 'Tube number', 'y': y_title},
+    )
+    figure.update_layout(
+        title={'text': title, 'x': 0.5},
+        showlegend=False,
+    )
+    if show_mean_deviation:
+        figure.add_hline(y=0, line_dash='dash', line_color='#94a3b8')
+    return figure
+
+
 def update_acquisition_figures():
     global IM,PHS,PHS_A,PHS_B,COUNTS,LIST_DATA,ELAPSED_TIME,PH_VS_POSITION
     # Snapshot of the histograms being filled by the read-out thread : the figures are then
@@ -241,36 +306,112 @@ def update_acquisition_figures():
 
     counts_per_second = f"{float(COUNTS_snapshot/ELAPSED_TIME):.2f} counts/s"
     total_counts = f"{int(COUNTS_snapshot)} counts"
+    acq_counts_per_second_label.text = counts_per_second
+    acq_total_counts_label.text = total_counts
+    show_phs_deviation_range = (
+        acq_fig_selec_toggle.value == 'Pulse Height Spectra'
+        and acq_phs_mean_plot.visible
+        and acq_phs_mean_deviation_checkbox.value
+    )
+    acq_phs_mean_options_row.set_visibility(
+        acq_fig_selec_toggle.value == 'Pulse Height Spectra'
+        and acq_phs_mean_plot.visible
+    )
+    acq_phs_deviation_box.set_visibility(show_phs_deviation_range)
+    if show_phs_deviation_range:
+        deviations = get_acquisition_phs_mean_deviations(PHS_snapshot)
+        finite_deviations = deviations[np.isfinite(deviations)]
+        if finite_deviations.size:
+            acq_phs_deviation_range_label.text = (
+                f'{np.min(finite_deviations):+.1f}% / {np.max(finite_deviations):+.1f}%'
+            )
+        else:
+            acq_phs_deviation_range_label.text = '-- / --'
+
+    preserved_acq_axis_ranges = {}
+    if ACQ_FIG1.figure.layout.uirevision == acq_fig_selec_toggle.value:
+        for axis in ('x', 'y'):
+            axis_layout = getattr(ACQ_FIG1.figure.layout, f'{axis}axis')
+            if axis_layout.range is not None and axis_layout.autorange is False:
+                preserved_acq_axis_ranges[axis] = tuple(axis_layout.range)
+
+    if acq_fig_selec_toggle.value != 'Pulse Height Spectra':
+        acq_phs_lines_plot.set_visibility(False)
+        acq_phs_lines_button.text = 'Plot all spectra'
+        acq_phs_mean_plot.set_visibility(False)
+        acq_phs_mean_button.text = 'Mean pulse height per tube'
+        acq_phs_mean_options_row.set_visibility(False)
 
     match acq_fig_selec_toggle.value:
         case 'Image':
             acquisition_2d_view.set_visibility(True)
+            image_zmin, image_zmax = get_acquisition_image_color_range(
+                IM_fig,
+                acq_intensity_min.value,
+                acq_intensity_max.value,
+            )
             ACQ_FIG1.figure=px.imshow(
                 IM_fig,
                 x=np.arange(IM_fig.shape[1]),
                 y=np.arange(1, IM_fig.shape[0] + 1),
                 aspect=config.det.aspect_ratio,
                 labels=dict(x="X channel", y="Y channel", color=color_label),
+                zmin=image_zmin,
+                zmax=image_zmax,
             )
-            ACQ_FIG1.figure.update_layout(title={'text':counts_per_second + ' ; '   + total_counts,'x': 0.5})
+            ACQ_FIG1.figure.update_layout(
+                uirevision=acq_fig_selec_toggle.value,
+            )
             ACQ_FIG1.figure.update_xaxes(title='Tube length (a.u.)')
             ACQ_FIG1.figure.update_yaxes(title='Tube number')
+            for axis, axis_range in preserved_acq_axis_ranges.items():
+                ACQ_FIG1.figure.update_layout(
+                    **{f'{axis}axis': {'range': axis_range, 'autorange': False}}
+                )
             update_acquisition_projection_plots(IM_snapshot, 'Tube length (a.u.)')
             ACQ_FIG1.update()
         case 'Pulse Height Spectra':
             acquisition_2d_view.set_visibility(True)
+            image_zmin, image_zmax = get_acquisition_image_color_range(
+                PHS_fig,
+                acq_intensity_min.value,
+                acq_intensity_max.value,
+            )
             ACQ_FIG1.figure=px.imshow(
                 PHS_fig,
                 x=np.arange(PHS_fig.shape[1]),
                 y=np.arange(1, PHS_fig.shape[0] + 1),
                 aspect=config.det.aspect_ratio,
                 labels=dict(x="X channel", y="Y channel", color=color_label),
+                zmin=image_zmin,
+                zmax=image_zmax,
             )
-            ACQ_FIG1.figure.update_layout(title={'text':counts_per_second + ' ; ' + total_counts,'x': 0.5})
+            ACQ_FIG1.figure.update_layout(
+                uirevision=acq_fig_selec_toggle.value,
+            )
             ACQ_FIG1.figure.update_xaxes(title='Bins')
             ACQ_FIG1.figure.update_yaxes(title='Tube number')
+            for axis, axis_range in preserved_acq_axis_ranges.items():
+                ACQ_FIG1.figure.update_layout(
+                    **{f'{axis}axis': {'range': axis_range, 'autorange': False}}
+                )
             update_acquisition_projection_plots(PHS_snapshot, 'Bins')
             ACQ_FIG1.update()
+            if acq_phs_lines_plot.visible:
+                update_scope_plot(
+                    acq_phs_lines_plot,
+                    range(PHS_fig.shape[1]),
+                    PHS_fig,
+                    'All tube pulse height spectra',
+                    'Bins',
+                    color_label,
+                )
+            if acq_phs_mean_plot.visible:
+                acq_phs_mean_plot.figure = create_acquisition_phs_mean_plot(
+                    PHS_snapshot,
+                    acq_phs_mean_deviation_checkbox.value,
+                )
+                acq_phs_mean_plot.update()
         case 'Single tube':
             acquisition_2d_view.set_visibility(False)
             clear_single_tube_gaussian_roi()
@@ -299,16 +440,29 @@ def update_acquisition_figures():
             ACQ_FIG1.update()
         case 'Pulse height vs position':
             acquisition_2d_view.set_visibility(True)
+            image_zmin, image_zmax = get_acquisition_image_color_range(
+                PH_vs_position_fig,
+                acq_intensity_min.value,
+                acq_intensity_max.value,
+            )
             ACQ_FIG1.figure=px.imshow(
                 PH_vs_position_fig,
                 x=np.arange(PH_vs_position_fig.shape[1]),
                 y=np.arange(1, PH_vs_position_fig.shape[0] + 1),
                 aspect=config.det.aspect_ratio,
                 labels=dict(x="X channel", y="Y channel", color=color_label),
+                zmin=image_zmin,
+                zmax=image_zmax,
             )
-            ACQ_FIG1.figure.update_layout(title={'text':counts_per_second + ' ; ' + total_counts,'x': 0.5})
+            ACQ_FIG1.figure.update_layout(
+                uirevision=acq_fig_selec_toggle.value,
+            )
             ACQ_FIG1.figure.update_xaxes(title='Tube length [a.u.]')
             ACQ_FIG1.figure.update_yaxes(title='Tube number')
+            for axis, axis_range in preserved_acq_axis_ranges.items():
+                ACQ_FIG1.figure.update_layout(
+                    **{f'{axis}axis': {'range': axis_range, 'autorange': False}}
+                )
             update_acquisition_projection_plots(PH_VS_POSITION_snapshot, 'Tube length [a.u.]')
             ACQ_FIG1.update()           
 
@@ -1795,8 +1949,10 @@ with ui.row().classes('w-full no-wrap'):
 with ui.tab_panels(tabs,value='a').classes('w-full'):
     # GUI tab "Acquisition"
     with ui.tab_panel('a'):
-        with ui.row().classes('w-full no-wrap'):
-            with ui.column().classes('w-1/5 no-wrap'):
+        with ui.row().style(
+            'width: 100%; max-width: 100%; min-width: 0; flex-wrap: nowrap; overflow-x: hidden;'
+        ):
+            with ui.column().classes('w-1/5 min-w-0'):
                 # Acquisition parameters
                 live_mode_switch = ui.switch('LIVE MODE',on_change=live_mode)
                 acq_Trigger_Thresh=ui.number(label='Filter threshold [0-'+str(2**digitizer.filter_output_bit_depth)+']', value=0, format='%d').classes('w-full no-wrap')
@@ -1825,9 +1981,39 @@ with ui.tab_panels(tabs,value='a').classes('w-full'):
                 path=ui.input(label='Path',value=config.path,
                 validation={'Input too long': lambda value: len(value) < 50}).bind_visibility_from(plots_saving_checkbox,'value').classes('w-full')
         
-            with ui.column().classes('w-full justify-center no-wrap items-center'):
+            with ui.column().style(
+                'flex: 1 1 0%; min-width: 0; max-width: 100%; overflow-x: hidden;'
+            ).classes('justify-center no-wrap items-center'):
                 
-                acq_fig_selec_toggle = ui.toggle(['Image','Pulse Height Spectra','Single tube','Pulse height vs position'], value='Image',on_change=update_acquisition_figures).classes('justify-center no-wrap')
+                with ui.row().style(
+                    'width: 100%; max-width: 100%; min-width: 0; flex-wrap: nowrap; align-items: center; gap: 0.75rem;'
+                ):
+                    acq_fig_selec_toggle = ui.toggle(
+                        ['Image','Pulse Height Spectra','Single tube','Pulse height vs position'],
+                        value='Image',
+                        on_change=update_acquisition_figures,
+                    ).classes('justify-center no-wrap')
+                    with ui.row().style(
+                        'margin-left: auto; flex-wrap: nowrap; align-items: center; gap: 0.65rem;'
+                    ):
+                        with ui.row().style(
+                            'min-height: 3.25rem; align-items: center; gap: 0.55rem; padding: 0.55rem 0.9rem; border: 1px solid #dbe2ea; border-radius: 0.5rem; background: #f8fafc;'
+                        ):
+                            ui.label('Rate').style(
+                                'font-size: 0.8rem; color: #64748b; font-weight: 600;'
+                            )
+                            acq_counts_per_second_label = ui.label(
+                                '0.00 counts/s'
+                            ).style('font-size: 1.05rem; font-weight: 600;')
+                        with ui.row().style(
+                            'min-height: 3.25rem; align-items: center; gap: 0.55rem; padding: 0.55rem 0.9rem; border: 1px solid #dbe2ea; border-radius: 0.5rem; background: #f8fafc;'
+                        ):
+                            ui.label('Total').style(
+                                'font-size: 0.8rem; color: #64748b; font-weight: 600;'
+                            )
+                            acq_total_counts_label = ui.label(
+                                '0 counts'
+                            ).style('font-size: 1.05rem; font-weight: 600;')
                 with ui.row().classes('w-full justify-end no-wrap items-center'): 
                     tube_number=ui.number(label='Tube number', min=1,max=config.det.nb_of_tubes,value=1, format='%d',on_change=update_acquisition_figures).classes('w-1/8 mx-auto justify-center no-wrap').bind_visibility_from(acq_fig_selec_toggle, 'value', lambda v: 'Single tube' in v)
                 fig=px.imshow(
@@ -1840,13 +2026,115 @@ with ui.tab_panels(tabs,value='a').classes('w-full'):
                 
                 with ui.column().classes('w-full justify-center no-wrap items-center'):
 
-                    with ui.row().classes('w-full justify-center no-wrap items-center'):       
-                        with ui.column().classes('w-full min-w-0') as acquisition_2d_view:
-                            ACQ_FIG1=ui.plotly(fig).classes('w-full wrap justify-center')
+                    with ui.row().style(
+                        'width: 100%; max-width: 100%; min-width: 0; flex-wrap: nowrap; align-items: flex-start;'
+                    ):
+                        with ui.column().style(
+                            'width: 100%; max-width: 100%; min-width: 0;'
+                        ) as acquisition_2d_view:
+                            def update_acquisition_intensity_min(event):
+                                if event.value >= acq_intensity_max.value:
+                                    acq_intensity_max.value = event.value + 1
+                                acq_intensity_min_value_label.text = f'{acq_intensity_min.value}%'
+                                acq_intensity_max_value_label.text = f'{acq_intensity_max.value}%'
+                                update_acquisition_figures()
+
+                            def update_acquisition_intensity_max(event):
+                                if event.value <= acq_intensity_min.value:
+                                    acq_intensity_min.value = event.value - 1
+                                acq_intensity_min_value_label.text = f'{acq_intensity_min.value}%'
+                                acq_intensity_max_value_label.text = f'{acq_intensity_max.value}%'
+                                update_acquisition_figures()
+
+                            def auto_adjust_acquisition_intensity():
+                                acq_intensity_min.value = 0
+                                acq_intensity_max.value = 100
+                                acq_intensity_min_value_label.text = '0%'
+                                acq_intensity_max_value_label.text = '100%'
+                                update_acquisition_figures()
+
+                            def toggle_acquisition_phs_lines():
+                                show_lines = not acq_phs_lines_plot.visible
+                                acq_phs_lines_plot.set_visibility(show_lines)
+                                acq_phs_lines_button.text = (
+                                    'Hide all spectra' if show_lines else 'Plot all spectra'
+                                )
+                                if show_lines:
+                                    update_acquisition_figures()
+
+                            def toggle_acquisition_phs_mean_plot():
+                                show_plot = not acq_phs_mean_plot.visible
+                                acq_phs_mean_plot.set_visibility(show_plot)
+                                acq_phs_mean_options_row.set_visibility(show_plot)
+                                acq_phs_mean_button.text = (
+                                    'Hide mean pulse height plot'
+                                    if show_plot else 'Mean pulse height per tube'
+                                )
+                                update_acquisition_figures()
+
+                            with ui.row().style(
+                                'width: 100%; max-width: 100%; min-width: 0; flex-wrap: nowrap; align-items: center;'
+                            ):
+                                with ui.column().style(
+                                    'width: 0; min-width: 0; flex: 1 1 0%;'
+                                ):
+                                    ACQ_FIG1 = ui.plotly(fig).style('width: 100%; min-width: 0;')
+                                with ui.column().style(
+                                    'width: 8rem; min-width: 8rem; flex: 0 0 8rem; align-items: center;'
+                                ):
+                                    with ui.row().style(
+                                        'width: 100%; flex-wrap: nowrap; align-items: center; justify-content: center;'
+                                    ):
+                                        with ui.column().style('width: 50%; min-width: 0; align-items: center;'):
+                                            ui.label('Min %').classes('text-caption')
+                                            acq_intensity_min_value_label = ui.label('0%').classes('text-caption')
+                                            acq_intensity_min = ui.slider(
+                                                min=0,
+                                                max=99,
+                                                value=0,
+                                                step=1,
+                                                on_change=update_acquisition_intensity_min,
+                                            ).props('vertical reverse').style(
+                                                'height: 12rem; width: 1.5rem;'
+                                            )
+                                        with ui.column().style('width: 50%; min-width: 0; align-items: center;'):
+                                            ui.label('Max %').classes('text-caption')
+                                            acq_intensity_max_value_label = ui.label('100%').classes('text-caption')
+                                            acq_intensity_max = ui.slider(
+                                                min=1,
+                                                max=100,
+                                                value=100,
+                                                step=1,
+                                                on_change=update_acquisition_intensity_max,
+                                            ).props('vertical reverse').style(
+                                                'height: 12rem; width: 1.5rem;'
+                                            )
+                                    ui.button(
+                                        'Auto adjust',
+                                        on_click=auto_adjust_acquisition_intensity,
+                                    ).props('dense outline').style('width: 100%;')
                             open_acquisition_2d_axis_dialog = create_plot_axis_dialog(
                                 ACQ_FIG1, '2D plot axis limits'
                             )
-                            with ui.row().classes('w-full no-wrap justify-center items-center'):
+                            with ui.row().style(
+                                'width: 100%; min-width: 0; flex-wrap: wrap; justify-content: center; align-items: center; gap: 0.5rem;'
+                            ):
+                                acq_phs_lines_button = ui.button(
+                                    'Plot all spectra',
+                                    on_click=toggle_acquisition_phs_lines,
+                                ).props('dense outline').bind_visibility_from(
+                                    acq_fig_selec_toggle,
+                                    'value',
+                                    lambda value: value == 'Pulse Height Spectra',
+                                )
+                                acq_phs_mean_button = ui.button(
+                                    'Mean pulse height per tube',
+                                    on_click=toggle_acquisition_phs_mean_plot,
+                                ).props('dense outline').bind_visibility_from(
+                                    acq_fig_selec_toggle,
+                                    'value',
+                                    lambda value: value == 'Pulse Height Spectra',
+                                )
                                 log_checkbox = ui.checkbox(
                                     'Log intensity',
                                     value=False,
@@ -1859,6 +2147,45 @@ with ui.tab_panels(tabs,value='a').classes('w-full'):
                                     icon='tune',
                                     on_click=open_acquisition_2d_axis_dialog,
                                 ).props('dense outline')
+                            acq_phs_lines_plot = ui.plotly(create_scope_line_figure(
+                                range(config.nb_of_bins_in_spectrum),
+                                [
+                                    np.zeros(config.nb_of_bins_in_spectrum)
+                                    for _ in range(config.det.nb_of_tubes)
+                                ],
+                                [
+                                    f'Tube {tube_index + 1}'
+                                    for tube_index in range(config.det.nb_of_tubes)
+                                ],
+                                'All tube pulse height spectra',
+                                'Bins',
+                                'Counts',
+                            )).classes('w-full min-w-0').style('height: 28rem;')
+                            acq_phs_lines_plot.set_visibility(False)
+                            acq_phs_mean_plot = ui.plotly(
+                                create_acquisition_phs_mean_plot(PHS)
+                            ).classes('w-full min-w-0').style('height: 28rem;')
+                            acq_phs_mean_plot.set_visibility(False)
+                            with ui.row().style(
+                                'width: 100%; flex-wrap: nowrap; justify-content: center; align-items: center; gap: 0.75rem;'
+                            ) as acq_phs_mean_options_row:
+                                acq_phs_mean_deviation_checkbox = ui.checkbox(
+                                    'Percentage deviation',
+                                    value=False,
+                                    on_change=update_acquisition_figures,
+                                )
+                                acq_phs_deviation_box = ui.row().style(
+                                    'min-height: 3.25rem; align-items: center; gap: 0.55rem; padding: 0.55rem 0.9rem; border: 1px solid #dbe2ea; border-radius: 0.5rem; background: #f8fafc;'
+                                )
+                                with acq_phs_deviation_box:
+                                    ui.label('Min / max deviation').style(
+                                        'font-size: 0.8rem; color: #64748b; font-weight: 600;'
+                                    )
+                                    acq_phs_deviation_range_label = ui.label(
+                                        '-- / --'
+                                    ).style('font-size: 1.05rem; font-weight: 600;')
+                                acq_phs_deviation_box.set_visibility(False)
+                            acq_phs_mean_options_row.set_visibility(False)
                             with ui.row().classes('w-full no-wrap justify-center items-center'):
                                 ACQ_X_PROJECTION_PLOT = ui.plotly(create_scope_line_figure(
                                     range(config.nb_of_pixels_per_tube),
@@ -1887,7 +2214,7 @@ with ui.tab_panels(tabs,value='a').classes('w-full'):
                                     'Tube length (a.u.)',
                                 )
 
-                        with ui.column().classes('w-1/2 min-w-0 no-wrap items-center justify-center').bind_visibility_from(
+                        with ui.column().classes('flex-1 min-w-0 no-wrap items-start justify-start').bind_visibility_from(
                             acq_fig_selec_toggle, 'value', lambda v: 'Single tube' in v
                         ):
                             ACQ_FIG2 = ui.plotly(create_scope_line_figure(
@@ -1897,7 +2224,7 @@ with ui.tab_panels(tabs,value='a').classes('w-full'):
                                 'Counts',
                                 'Tube length (a.u.)',
                                 'Counts',
-                            )).classes('w-full no-wrap items-center justify-center')
+                            )).classes('w-full min-w-0')
                             ACQ_FIG2.figure.update_layout(dragmode='select')
                             ACQ_FIG2.update()
                             ACQ_FIG2.on(
@@ -1963,7 +2290,7 @@ with ui.tab_panels(tabs,value='a').classes('w-full'):
                                     on_click=clear_single_tube_gaussian_roi,
                                 ).props('flat dense')
                         
-                        with ui.column().classes('w-1/2 min-w-0 no-wrap items-center justify-center').bind_visibility_from(
+                        with ui.column().classes('flex-1 min-w-0 no-wrap items-start justify-start').bind_visibility_from(
                             acq_fig_selec_toggle, 'value', lambda v: 'Single tube' in v
                         ):
                             ACQ_FIG3 = ui.plotly(create_scope_line_figure(
@@ -1977,9 +2304,9 @@ with ui.tab_panels(tabs,value='a').classes('w-full'):
                                 'Pulse Height Spectra',
                                 'Bins',
                                 'Counts',
-                            )).classes('w-full no-wrap items-center justify-center')
+                            )).classes('w-full min-w-0')
                             open_acq_spectrum_axis_dialog = create_plot_axis_dialog(
-                                ACQ_FIG3, 'Single tube pulse-height axis limits'
+                                ACQ_FIG3, 'Single tube pulse height axis limits'
                             )
                             with ui.row().classes('w-full no-wrap justify-center'):
                                 acq_single_tube_ch_a = ui.checkbox(
