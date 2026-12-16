@@ -62,6 +62,8 @@ ANALOG_MIN_LIST=[]
 NOISE_SPECTRUM_FREQUENCIES=np.array([])
 NOISE_SPECTRUM_INPUT=np.empty((2, 0))
 NOISE_SPECTRUM_OUTPUT=np.empty((2, 0))
+SCOPE_INPUT_VARIANCE_STATS=(0.0, 0.0, 0.0)
+SCOPE_OUTPUT_VARIANCE_STATS=(0.0, 0.0, 0.0)
 SINGLE_TUBE_GAUSSIAN_ROI=None
     
 # Digitizer object creation
@@ -853,6 +855,58 @@ def enable_axis_limit_dialog_drag():
     """)
 
 
+def toggle_scope_statistics_dialog(dialog, event):
+    if event.value:
+        enable_axis_limit_dialog_drag()
+        dialog.open()
+    else:
+        dialog.close()
+
+
+def update_scope_ratio_variance_display(
+    stats,
+    average_a_input,
+    average_b_input,
+    result_input,
+    sigma_input,
+    fwhm_input,
+    position_resolution_input,
+):
+    average_a = average_a_input.value
+    average_b = average_b_input.value
+    average_sum = average_a + average_b if average_a is not None and average_b is not None else 0
+    if average_sum == 0:
+        result_input.value = None
+        sigma_input.value = None
+        fwhm_input.value = None
+        position_resolution_input.text = 'Position resolution Δl/l: --'
+        return
+
+    variance_a, variance_b, covariance = stats
+    variance = max(
+        0.0,
+        (
+            average_b**2 * variance_a
+            + average_a**2 * variance_b
+            - 2 * average_a * average_b * covariance
+        ) / average_sum**4,
+    )
+    sigma = math.sqrt(variance)
+    fwhm = 2.35 * sigma
+    result_input.value = round(variance, 6)
+    sigma_input.value = round(sigma, 6)
+    fwhm_input.value = round(fwhm, 6)
+    position_resolution = round(fwhm * 100, 1)
+    position_resolution_input.text = (
+        f'Position resolution Δl/l: {position_resolution:.1f}%'
+    )
+
+
+def close_scope_statistics_dialog(dialog, switch):
+    switch.value = False
+    dialog.close()
+
+
 def create_plot_axis_dialog(plot, title):
     with ui.dialog() as dialog, ui.card().classes('w-80 axis-limit-dialog'):
         ui.label(title).classes('axis-limit-dialog-handle cursor-move select-none')
@@ -970,7 +1024,7 @@ def update_scope_spectra():
 
 
 def push_traces_line_plots(time_axis,analog_traces,digital_traces):
-    global RMS_TABLE, OFFSET_TABLE
+    global RMS_TABLE, OFFSET_TABLE, SCOPE_INPUT_VARIANCE_STATS, SCOPE_OUTPUT_VARIANCE_STATS
     update_scope_plot(
         analog_input_line_plot,
         time_axis,
@@ -1002,15 +1056,64 @@ def push_traces_line_plots(time_axis,analog_traces,digital_traces):
         )
 
     if stats_or_spectra_toggle.value=='Statistics':
-        rms_val_ch1.value=(round(np.std(analog_traces[0]),2))*digitizer.mV_per_ADU
-        rms_val_ch2.value=(round(np.std(analog_traces[1]),2))*digitizer.mV_per_ADU
-        rms_val_ch3.value=(round(np.std(analog_traces[2]),2))*digitizer.mV_per_ADU      
-        rms_val_ch4.value=(round(np.std(analog_traces[3]),2))
+        rms_val_ch1.value=round(np.std(analog_traces[0]) * digitizer.mV_per_ADU, 2)
+        rms_val_ch2.value=round(np.std(analog_traces[1]) * digitizer.mV_per_ADU, 2)
+        rms_val_ch3.value=round(np.std(analog_traces[2]), 2)
+        rms_val_ch4.value=round(np.std(analog_traces[3]), 2)
 
         mean_val_ch1.value=np.mean(analog_traces[0])*digitizer.mV_per_ADU-digitizer.ADC_input_range*1000/2
         mean_val_ch2.value=np.mean(analog_traces[1])*digitizer.mV_per_ADU-digitizer.ADC_input_range*1000/2
         mean_val_ch3.value=np.mean(analog_traces[2])
         mean_val_ch4.value=np.mean(analog_traces[3])
+
+        input_channel_a = np.asarray(analog_traces[0])
+        input_channel_b = np.asarray(analog_traces[1])
+        input_scale_squared = digitizer.mV_per_ADU ** 2
+        input_variance_a = np.var(input_channel_a) * input_scale_squared
+        input_variance_b = np.var(input_channel_b) * input_scale_squared
+        input_covariance = (
+            np.mean(
+                (input_channel_a - np.mean(input_channel_a))
+                * (input_channel_b - np.mean(input_channel_b))
+            ) * input_scale_squared
+        )
+        SCOPE_INPUT_VARIANCE_STATS = (input_variance_a, input_variance_b, input_covariance)
+        variance_val_ch1.value = round(input_variance_a, 2)
+        variance_val_ch2.value = round(input_variance_b, 2)
+        covariance_val_ch1_ch2.value = round(input_covariance, 2)
+        update_scope_ratio_variance_display(
+            SCOPE_INPUT_VARIANCE_STATS,
+            input_ratio_mean_a,
+            input_ratio_mean_b,
+            input_ratio_variance,
+            input_ratio_sigma,
+            input_ratio_fwhm,
+            input_position_resolution,
+        )
+
+        output_channel_a = np.asarray(analog_traces[2])
+        output_channel_b = np.asarray(analog_traces[3])
+        output_variance_a = np.var(output_channel_a)
+        output_variance_b = np.var(output_channel_b)
+        output_covariance = (
+            np.mean(
+                (output_channel_a - np.mean(output_channel_a))
+                * (output_channel_b - np.mean(output_channel_b))
+            )
+        )
+        SCOPE_OUTPUT_VARIANCE_STATS = (output_variance_a, output_variance_b, output_covariance)
+        variance_val_ch3.value = round(output_variance_a, 2)
+        variance_val_ch4.value = round(output_variance_b, 2)
+        covariance_val_ch3_ch4.value = round(output_covariance, 2)
+        update_scope_ratio_variance_display(
+            SCOPE_OUTPUT_VARIANCE_STATS,
+            output_ratio_mean_a,
+            output_ratio_mean_b,
+            output_ratio_variance,
+            output_ratio_sigma,
+            output_ratio_fwhm,
+            output_position_resolution,
+        )
 
     accumulate_scope_noise_spectra(analog_traces)
 
@@ -2128,6 +2231,88 @@ with ui.tab_panels(tabs,value='a').classes('w-full'):
                                 mean_val_ch1=ui.number(label='Channel A input :', value=0.0, format='%.2f').classes('w-full')
                                 mean_val_ch2=ui.number(label='Channel B input :', value=0.0, format='%.2f').classes('w-full')
 
+                        input_mean_midpoint_mV = (
+                            2 ** (digitizer.ADC_bit_depth - 1) * digitizer.mV_per_ADU
+                            - digitizer.ADC_input_range * 1000 / 2
+                        )
+                        input_variance_switch = ui.switch(
+                            'Expected position resolution at the filter input',
+                            on_change=lambda event: toggle_scope_statistics_dialog(
+                                input_variance_dialog, event
+                            ),
+                        ).bind_visibility_from(stats_or_spectra_toggle, 'value', lambda v: 'Statistics' in v)
+                        with ui.dialog().props('seamless') as input_variance_dialog, ui.card().classes('w-[40rem] max-w-[95vw] axis-limit-dialog'):
+                            ui.label('Expected position resolution at the filter input').classes(
+                                'axis-limit-dialog-handle cursor-move select-none'
+                            )
+                            ui.label('Editable mean inputs').classes('w-full text-primary font-bold')
+                            with ui.row().classes('w-full no-wrap items-center justify-center'):
+                                with ui.column().classes('w-1/2 no-wrap items-center justify-center'):
+                                    input_ratio_mean_a=ui.number(
+                                        label='Mean A [mV]',
+                                        value=input_mean_midpoint_mV,
+                                        format='%.4f',
+                                        on_change=lambda event: update_scope_ratio_variance_display(
+                                            SCOPE_INPUT_VARIANCE_STATS,
+                                            input_ratio_mean_a,
+                                            input_ratio_mean_b,
+                                            input_ratio_variance,
+                                            input_ratio_sigma,
+                                            input_ratio_fwhm,
+                                            input_position_resolution,
+                                        ),
+                                    ).props('outlined color=primary').classes('w-full')
+                                with ui.column().classes('w-1/2 no-wrap items-center justify-center'):
+                                    input_ratio_mean_b=ui.number(
+                                        label='Mean B [mV]',
+                                        value=input_mean_midpoint_mV,
+                                        format='%.4f',
+                                        on_change=lambda event: update_scope_ratio_variance_display(
+                                            SCOPE_INPUT_VARIANCE_STATS,
+                                            input_ratio_mean_a,
+                                            input_ratio_mean_b,
+                                            input_ratio_variance,
+                                            input_ratio_sigma,
+                                            input_ratio_fwhm,
+                                            input_position_resolution,
+                                        ),
+                                    ).props('outlined color=primary').classes('w-full')
+                            with ui.row().classes('w-full no-wrap items-center justify-center'):
+                                with ui.column().classes('w-1/3 no-wrap items-center justify-center'):
+                                    variance_val_ch1=ui.number(label='Variance A [mV^2]', value=0.0, format='%.2f').props('readonly').classes('w-full')
+                                with ui.column().classes('w-1/3 no-wrap items-center justify-center'):
+                                    variance_val_ch2=ui.number(label='Variance B [mV^2]', value=0.0, format='%.2f').props('readonly').classes('w-full')
+                                with ui.column().classes('w-1/3 no-wrap items-center justify-center'):
+                                    covariance_val_ch1_ch2=ui.number(label='Covariance A,B [mV^2]', value=0.0, format='%.2f').props('readonly').classes('w-full')
+                            with ui.row().classes('w-full no-wrap items-center justify-center'):
+                                with ui.column().classes('w-1/3 no-wrap items-center justify-center'):
+                                    input_ratio_variance=ui.number(
+                                        label='Variance of A/(A+B) [dimensionless]',
+                                        value=None,
+                                        format='%.6f',
+                                    ).props('readonly').classes('w-full')
+                                with ui.column().classes('w-1/3 no-wrap items-center justify-center'):
+                                    input_ratio_sigma=ui.number(
+                                        label='Sigma of A/(A+B) [dimensionless]',
+                                        value=None,
+                                        format='%.6f',
+                                    ).props('readonly').classes('w-full')
+                                with ui.column().classes('w-1/3 no-wrap items-center justify-center'):
+                                    input_ratio_fwhm=ui.number(
+                                        label='FWHM of A/(A+B) [dimensionless]',
+                                        value=None,
+                                        format='%.6f',
+                                    ).props('readonly').classes('w-full')
+                            input_position_resolution=ui.label(
+                                'Position resolution Δl/l: --'
+                            ).classes('w-full text-center text-red-600 font-bold text-lg')
+                            ui.button(
+                                'Close',
+                                on_click=lambda: close_scope_statistics_dialog(
+                                    input_variance_dialog, input_variance_switch
+                                ),
+                            ).props('flat')
+
                         scope_spectrum_bins = np.arange(512)
                         scope_spectrum_initial_values = np.zeros_like(scope_spectrum_bins)
                         spectra_plot_vin = ui.plotly(create_scope_line_figure(
@@ -2359,7 +2544,89 @@ with ui.tab_panels(tabs,value='a').classes('w-full'):
                                 html.b('Offset [ADUs]')
                                 mean_val_ch3=ui.number(label='Channel A output :', value=0.0, format='%.2f').classes('w-full')
                                 mean_val_ch4=ui.number(label='Channel B ouput :', value=0.0, format='%.2f').classes('w-full')
-                            
+
+                        output_variance_switch = ui.switch(
+                            'Expected position resolution at the filter output',
+                            on_change=lambda event: toggle_scope_statistics_dialog(
+                                output_variance_dialog, event
+                            ),
+                        ).bind_visibility_from(stats_or_spectra_toggle, 'value', lambda v: 'Statistics' in v)
+                        with ui.dialog().props('seamless') as output_variance_dialog, ui.card().classes('w-[40rem] max-w-[95vw] axis-limit-dialog'):
+                            ui.label(
+                                'Expected position resolution at the filter output'
+                            ).classes(
+                                'axis-limit-dialog-handle cursor-move select-none'
+                            )
+                            ui.label('Editable mean inputs').classes('w-full text-primary font-bold')
+                            with ui.row().classes('w-full no-wrap items-center justify-center'):
+                                with ui.column().classes('w-1/2 no-wrap items-center justify-center'):
+                                    output_ratio_mean_a=ui.number(
+                                        label='Mean A [ADU]',
+                                        value=2 ** (digitizer.filter_output_bit_depth - 1),
+                                        step=1,
+                                        format='%.0f',
+                                        on_change=lambda event: update_scope_ratio_variance_display(
+                                            SCOPE_OUTPUT_VARIANCE_STATS,
+                                            output_ratio_mean_a,
+                                            output_ratio_mean_b,
+                                            output_ratio_variance,
+                                            output_ratio_sigma,
+                                            output_ratio_fwhm,
+                                            output_position_resolution,
+                                        ),
+                                    ).props('outlined color=primary').classes('w-full')
+                                with ui.column().classes('w-1/2 no-wrap items-center justify-center'):
+                                    output_ratio_mean_b=ui.number(
+                                        label='Mean B [ADU]',
+                                        value=2 ** (digitizer.filter_output_bit_depth - 1),
+                                        step=1,
+                                        format='%.0f',
+                                        on_change=lambda event: update_scope_ratio_variance_display(
+                                            SCOPE_OUTPUT_VARIANCE_STATS,
+                                            output_ratio_mean_a,
+                                            output_ratio_mean_b,
+                                            output_ratio_variance,
+                                            output_ratio_sigma,
+                                            output_ratio_fwhm,
+                                            output_position_resolution,
+                                        ),
+                                    ).props('outlined color=primary').classes('w-full')
+                            with ui.row().classes('w-full no-wrap items-center justify-center'):
+                                with ui.column().classes('w-1/3 no-wrap items-center justify-center'):
+                                    variance_val_ch3=ui.number(label='Variance A [ADU^2]', value=0.0, format='%.2f').props('readonly').classes('w-full')
+                                with ui.column().classes('w-1/3 no-wrap items-center justify-center'):
+                                    variance_val_ch4=ui.number(label='Variance B [ADU^2]', value=0.0, format='%.2f').props('readonly').classes('w-full')
+                                with ui.column().classes('w-1/3 no-wrap items-center justify-center'):
+                                    covariance_val_ch3_ch4=ui.number(label='Covariance A,B [ADU^2]', value=0.0, format='%.2f').props('readonly').classes('w-full')
+                            with ui.row().classes('w-full no-wrap items-center justify-center'):
+                                with ui.column().classes('w-1/3 no-wrap items-center justify-center'):
+                                    output_ratio_variance=ui.number(
+                                        label='Variance of A/(A+B) [dimensionless]',
+                                        value=None,
+                                        format='%.6f',
+                                    ).props('readonly').classes('w-full')
+                                with ui.column().classes('w-1/3 no-wrap items-center justify-center'):
+                                    output_ratio_sigma=ui.number(
+                                        label='Sigma of A/(A+B) [dimensionless]',
+                                        value=None,
+                                        format='%.6f',
+                                    ).props('readonly').classes('w-full')
+                                with ui.column().classes('w-1/3 no-wrap items-center justify-center'):
+                                    output_ratio_fwhm=ui.number(
+                                        label='FWHM of A/(A+B) [dimensionless]',
+                                        value=None,
+                                        format='%.6f',
+                                    ).props('readonly').classes('w-full')
+                            output_position_resolution=ui.label(
+                                'Position resolution Δl/l: --'
+                            ).classes('w-full text-center text-red-600 font-bold text-lg')
+                            ui.button(
+                                'Close',
+                                on_click=lambda: close_scope_statistics_dialog(
+                                    output_variance_dialog, output_variance_switch
+                                ),
+                            ).props('flat')
+
                         digital_plot_series = [scope_plot_initial_values] * 4
                         digital_line_plot = ui.plotly(create_scope_line_figure(
                             scope_plot_initial_time,
