@@ -52,6 +52,8 @@ class digitizer:
         if self._initialized:
             return
         self._initialized = True
+        self.connection_error = None
+        self.sdk_list = []
 
         match config.hardware:
             case "R5560":
@@ -62,28 +64,8 @@ class digitizer:
                 self.filter_output_bit_depth=16
                 self.mV_per_ADU=self.ADC_input_range*1000/2**self.ADC_bit_depth
                 self.custom_packet_buffer_size=1024
-                self.sdk_list=[]
                 self.custom_packet_buffer_list=[]
                 self.custom_packet = "CP_ETHERNET"
-                for i,RJ45_port in enumerate(config.IP):
-                    sdk = SciSDK()  # initialize scisdk library
-                    # "board0" (registers, oscilloscope, spectra) and "board0list" (event list
-                    # read-out) are two device names of the SAME sdk instance : the instance must
-                    # be appended only once, sdk_list holds one entry per RJ45 port (it is indexed
-                    # by port number in set_registers, read_scope_traces and read_data)
-                    res = sdk.AddNewDevice(RJ45_port+':8888', "R5560",config.registers_def_file, "board0")
-                    res = sdk.AddNewDevice(RJ45_port+':8888', "R5560",config.registers_def_file, "board0list")
-                    self.sdk_list.append(sdk)
-
-                    print(self.sdk_list)
-                if res != 0:
-                    print(" ! Failed to connect, code:", res)
-                    #exit(1)
-                if config.chatty:
-                    library_version = sdk.GetLibraryVersion()
-                    print("R5560 library version: " + str(library_version))
-                    print("R5560 firmware version: " + str(config.firmware))
-                    # TODO: Read firmware version from digitizer itself in the GUI                         
             case "dt1260":
                 print("Connect to dt1260")
                 self.ADC_sampling_freq=65E6 #MHz
@@ -93,23 +75,143 @@ class digitizer:
                 self.filter_output_bit_depth=16
                 self.mV_per_ADU=self.ADC_input_range*1000/2**self.ADC_bit_depth
                 self.custom_packet_buffer_size=1024
-                self.sdk_list=[]
                 self.custom_packet_buffer_list=[]   
                 self.custom_packet = "CP_0"
-                for i,RJ45_port in enumerate(config.IP):
-                    sdk = SciSDK()  # initialize scisdk library
-                    # DT1260 handles everything via board0 directly
-                    res = sdk.AddNewDevice(RJ45_port, "dt1260",config.registers_def_file, "board0")
-                    self.sdk_list.append(sdk)
+        self.reconnect()
 
-                    print(self.sdk_list)
-                if res != 0:
-                    print(" ! Failed to connect, code:", res)
-                    #exit(1)
-                if config.chatty:
-                    library_version = sdk.GetLibraryVersion()
-                    print("dt1260 library version: " + str(library_version))
-                    print("dt1260 firmware version: " + str(config.firmware))
+    def reconnect(self):
+        if config.hardware == "dt1260":
+            # Release the stale USB handle before reopening the device.
+            self.sdk_list = []
+            self.custom_packet_buffer_list = []
+        self.connection_error = None
+        sdk_list = []
+
+        if not config.IP:
+            self.connection_error = "No digitizer address is configured"
+            print(" ! " + self.connection_error)
+            self.sdk_list = sdk_list
+            return False
+
+        for RJ45_port in config.IP:
+            try:
+                sdk = SciSDK()
+            except Exception as error:
+                message = f"Could not initialize digitizer SDK for {RJ45_port}: {error!r}"
+                print(" ! " + message)
+                self.connection_error = self.connection_error or message
+                continue
+
+            if config.hardware == "R5560":
+                address = RJ45_port + ':8888'
+                device_names = ("board0", "board0list")
+            elif config.hardware == "dt1260":
+                address = RJ45_port
+                device_names = ("board0",)
+            else:
+                self.connection_error = f"Unsupported digitizer model: {config.hardware}"
+                print(" ! " + self.connection_error)
+                self.sdk_list = sdk_list
+                return False
+
+            for device_name in device_names:
+                try:
+                    result = sdk.AddNewDevice(
+                        address, config.hardware, config.registers_def_file, device_name
+                    )
+                except Exception as error:
+                    message = f"AddNewDevice failed for {address}: {error!r}"
+                    print(" ! " + message)
+                    self.connection_error = self.connection_error or message
+                    continue
+
+                if result != 0:
+                    message = f"AddNewDevice failed for {address}: code {result}"
+                    print(" ! " + message)
+                    self.connection_error = self.connection_error or message
+
+            sdk_list.append(sdk)
+
+        self.sdk_list = sdk_list
+        if config.chatty and self.connection_error is None:
+            library_version = sdk.GetLibraryVersion()
+            print(f"{config.hardware} library version: {library_version}")
+            print(f"{config.hardware} firmware version: {config.firmware}")
+        return self.connection_error is None
+
+    def check_connection(self, registers_table):
+        if len(self.sdk_list) != len(config.IP):
+            self.connection_error = "Not all configured digitizers are connected"
+            return False
+        if config.hardware == "R5560":
+            for address in config.IP:
+                try:
+                    result = subprocess.run(
+                        ["ping", "-n", "1", "-w", "1000", address],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        timeout=2,
+                    )
+                except (OSError, subprocess.TimeoutExpired) as error:
+                    self.connection_error = (
+                        f"Digitizer reachability check failed for {address}: {error!r}"
+                    )
+                    print(" ! " + self.connection_error)
+                    return False
+
+                if result.returncode != 0:
+                    self.connection_error = f"Digitizer is unreachable: {address}"
+                    print(" ! " + self.connection_error)
+                    return False
+
+        if not registers_table.rows:
+            self.connection_error = "No register is available for the connection check"
+            return False
+
+        if config.hardware == "dt1260":
+            register_name = None
+            for row in registers_table.rows:
+                name = row.get("name")
+                if isinstance(name, str) and name.startswith("REGFILE_0_"):
+                    register_name = name
+                    break
+        else:
+            register_name = registers_table.rows[0].get("name")
+        if not register_name:
+            self.connection_error = "No register is available for the connection check"
+            return False
+
+        if register_name.startswith("PCFG_"):
+            path = f"board0:/MMCComponents/PCFG.{register_name.removeprefix('PCFG_')}"
+            read_register = lambda sdk: sdk.GetParameterInteger(path)
+        elif register_name.startswith("REGFILE_0_"):
+            path = (
+                "board0:/MMCComponents/REGFILE_0."
+                + register_name.removeprefix("REGFILE_0_")
+            )
+            read_register = lambda sdk: sdk.GetParameterInteger(path)
+        else:
+            path = f"board0:/Registers/{register_name}"
+            read_register = lambda sdk: sdk.GetRegister(path)
+
+        for address, sdk in zip(config.IP, self.sdk_list):
+            try:
+                result, _ = read_register(sdk)
+            except Exception as error:
+                self.connection_error = (
+                    f"Digitizer connection check failed for {address}: {error!r}"
+                )
+                print(" ! " + self.connection_error)
+                return False
+
+            if result != 0:
+                self.connection_error = (
+                    f"Digitizer connection check failed for {address}: code {result}"
+                )
+                print(" ! " + self.connection_error)
+                return False
+
+        return True
 
     def set_registers(self,registers_table):
         match config.hardware:

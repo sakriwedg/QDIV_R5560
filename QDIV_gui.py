@@ -65,12 +65,17 @@ NOISE_SPECTRUM_OUTPUT=np.empty((2, 0))
 SCOPE_INPUT_VARIANCE_STATS=(0.0, 0.0, 0.0)
 SCOPE_OUTPUT_VARIANCE_STATS=(0.0, 0.0, 0.0)
 SINGLE_TUBE_GAUSSIAN_ROI=None
+DIGITIZER_NOTIFICATION=None
+DIGITIZER_CONNECTION_CHECK_PERIOD=5
+DIGITIZER_RECONNECT_IN_PROGRESS=False
     
 # Digitizer object creation
+DIGITIZER_CONNECTION_ERROR = None
 if config.debug_mode:
     digitizer=virtual_digitizer.debug_mode_digitizer()
 else:
     digitizer=caen.digitizer()
+    DIGITIZER_CONNECTION_ERROR = digitizer.connection_error
     
 # Data saving folder creation 
 def check_data_folder(path):
@@ -1050,9 +1055,9 @@ def update_scope_ratio_variance_display(
     result_input.value = round(variance, 6)
     sigma_input.value = round(sigma, 6)
     fwhm_input.value = round(fwhm, 6)
-    position_resolution = round(fwhm * 100, 1)
+    position_resolution = round(fwhm * 100, 2)  # Convert to percentage
     position_resolution_input.text = (
-        f'Position resolution Δl/l: {position_resolution:.1f}%'
+        f'Position resolution Δl/l: {position_resolution:.2f}%'
     )
 
 
@@ -1331,6 +1336,53 @@ def update_scope_notification(message, timeout):
         SCOPE_NOTIFICATION.type = notification_type
         SCOPE_NOTIFICATION.color = notification_color
         SCOPE_NOTIFICATION.update()
+
+
+def update_digitizer_notification(connected):
+    global DIGITIZER_NOTIFICATION
+    digitizer_type = hardware_selec.value
+    message = (
+        f'{digitizer_type} digitizer connected'
+        if connected
+        else f'No connection to the {digitizer_type} digitizer'
+    )
+    notification_type = 'positive' if connected else 'negative'
+    notification_color = 'green' if connected else 'red'
+    if DIGITIZER_NOTIFICATION is None:
+        DIGITIZER_NOTIFICATION = ui.notification(
+            message,
+            timeout=None,
+            group=False,
+            position='bottom-right',
+            type=notification_type,
+            color=notification_color,
+        )
+    else:
+        DIGITIZER_NOTIFICATION.message = message
+        DIGITIZER_NOTIFICATION.type = notification_type
+        DIGITIZER_NOTIFICATION.color = notification_color
+        DIGITIZER_NOTIFICATION.update()
+
+
+async def check_digitizer_connection():
+    global DIGITIZER_CONNECTION_ERROR
+    if (
+        config.debug_mode
+        or DIGITIZER_CONNECTION_ERROR is not None
+        or DIGITIZER_RECONNECT_IN_PROGRESS
+        or startToggleButton._state
+        or scope_switch.value
+        or DATA_READER_THREAD is not None
+    ):
+        return
+
+    connected = await run.io_bound(digitizer.check_connection, table)
+    if not connected:
+        DIGITIZER_CONNECTION_ERROR = digitizer.connection_error
+        tabs.value = 'd'
+        update_digitizer_notification(False)
+    elif DIGITIZER_NOTIFICATION is None:
+        update_digitizer_notification(True)
 
 
 def clear_scope_notification():
@@ -1946,7 +1998,9 @@ with ui.row().classes('w-full no-wrap'):
             ui.tab('X', label='Close', icon='close').classes("justify-end")
 
 # GUI tab panels
-with ui.tab_panels(tabs,value='a').classes('w-full'):
+with ui.tab_panels(
+    tabs, value='d' if DIGITIZER_CONNECTION_ERROR else 'a'
+).classes('w-full'):
     # GUI tab "Acquisition"
     with ui.tab_panel('a'):
         with ui.row().style(
@@ -3169,6 +3223,27 @@ with ui.tab_panels(tabs,value='a').classes('w-full'):
                 hardware_selec=ui.select(label='Model',options=["R5560","dt1260"], value=config.hardware).classes('w-full  no-wrap justify-center')
                 firmware_selec=ui.select(label='Firmware',options=config.firmware_options, value=config.firmware).classes('w-full  no-wrap justify-center')
                 regs_def_file_selec=ui.input(label='Registers definition filename', value=config.registers_def_file).classes('w-full  no-wrap justify-center')
+                if not config.debug_mode:
+                    async def reconnect_digitizer():
+                        global DIGITIZER_CONNECTION_ERROR, DIGITIZER_RECONNECT_IN_PROGRESS
+                        reconnect_button.disable()
+                        DIGITIZER_RECONNECT_IN_PROGRESS = True
+                        try:
+                            connected = await run.io_bound(digitizer.reconnect)
+                        finally:
+                            DIGITIZER_RECONNECT_IN_PROGRESS = False
+                            reconnect_button.enable()
+
+                        if connected:
+                            DIGITIZER_CONNECTION_ERROR = None
+                            update_digitizer_notification(True)
+                        else:
+                            DIGITIZER_CONNECTION_ERROR = digitizer.connection_error
+                            update_digitizer_notification(False)
+
+                    reconnect_button = ui.button(
+                        'Reconnect to digitizer', on_click=reconnect_digitizer
+                    ).classes('w-full')
 
             with ui.column().classes('w-1/4  no-wrap justify-center'):
                 register_filename=ui.input(label='Registers settings filename', value=config.register_filename,
@@ -3270,7 +3345,19 @@ with ui.tab_panels(tabs,value='a').classes('w-full'):
 ####################################################################################
 # GUI start-up
 ####################################################################################
-digitizer.set_registers(table)
+if config.debug_mode:
+    digitizer.set_registers(table)
+elif DIGITIZER_CONNECTION_ERROR is None:
+    if digitizer.check_connection(table):
+        digitizer.set_registers(table)
+        update_digitizer_notification(True)
+    else:
+        DIGITIZER_CONNECTION_ERROR = digitizer.connection_error
+        tabs.value = 'd'
 update_GUI_scope_settings()
 scope_settings={'tube_number':tube_number.value,'threshold_slider':scope_threshold_slider.value,'trigger_mode':scope_trigger_mode.value,'trig_ch':scope_trig_ch_button.options.index(scope_trig_ch_button.value),'decimation_factor':decimation_factor.value}
+if DIGITIZER_CONNECTION_ERROR is not None:
+    update_digitizer_notification(False)
+if not config.debug_mode:
+    ui.timer(DIGITIZER_CONNECTION_CHECK_PERIOD, check_digitizer_connection)
 ui.run(reload=False)
