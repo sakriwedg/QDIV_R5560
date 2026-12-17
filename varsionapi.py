@@ -4,8 +4,9 @@ from typing import Any
 import requests
 
 
-API_URL = "http://192.168.102.149/daq_settings"
+#API_URL = "http://192.168.102.149/daq_settings"
 
+API_URL = "http://10.128.0.50/daq_settings"
 
 @dataclass
 class EthernetConfig:

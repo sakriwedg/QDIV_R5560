@@ -54,7 +54,11 @@ class digitizer:
         self._initialized = True
         self.connection_error = None
         self.sdk_list = []
+        self.sdk_device_names = []
+        self.custom_packet_buffer_list = []
+        self.reconnect()
 
+    def _configure_hardware(self):
         match config.hardware:
             case "R5560":
                 self.ADC_sampling_freq=120E6 #MHz
@@ -64,10 +68,8 @@ class digitizer:
                 self.filter_output_bit_depth=16
                 self.mV_per_ADU=self.ADC_input_range*1000/2**self.ADC_bit_depth
                 self.custom_packet_buffer_size=1024
-                self.custom_packet_buffer_list=[]
                 self.custom_packet = "CP_ETHERNET"
-            case "dt1260":
-                print("Connect to dt1260")
+            case "DT1260":
                 self.ADC_sampling_freq=65E6 #MHz
                 self.sampling_rate=1/self.ADC_sampling_freq
                 self.ADC_input_range=2 #V
@@ -75,22 +77,64 @@ class digitizer:
                 self.filter_output_bit_depth=16
                 self.mV_per_ADU=self.ADC_input_range*1000/2**self.ADC_bit_depth
                 self.custom_packet_buffer_size=1024
-                self.custom_packet_buffer_list=[]   
                 self.custom_packet = "CP_0"
-        self.reconnect()
+            case _:
+                raise ValueError(f"Unsupported digitizer model: {config.hardware}")
+
+        self.custom_packet_buffer_list = []
+
+    def release_sdk_handles(self):
+        errors = []
+        remaining_sdks = []
+        remaining_device_names = []
+
+        for sdk, device_names in zip(self.sdk_list, self.sdk_device_names):
+            for device_name in device_names:
+                try:
+                    result = sdk.DetachDevice(device_name)
+                except Exception as error:
+                    print(f"DetachDevice failed for {device_name}: {error!r}")
+                else:
+                    if result != 0:
+                        print(
+                            f"DetachDevice failed for {device_name}: code {result}"
+                        )
+
+            try:
+                result = sdk.FreeLib()
+            except Exception as error:
+                errors.append(f"FreeLib failed: {error!r}")
+                remaining_sdks.append(sdk)
+                remaining_device_names.append(device_names)
+            else:
+                if result != 0:
+                    errors.append(f"FreeLib failed: code {result}")
+                    remaining_sdks.append(sdk)
+                    remaining_device_names.append(device_names)
+
+        self.sdk_list = remaining_sdks
+        self.sdk_device_names = remaining_device_names
+        self.custom_packet_buffer_list = []
+        if errors:
+            self.connection_error = "; ".join(errors)
+            print(" ! " + self.connection_error)
+            return False
+        self.connection_error = None
+        return True
 
     def reconnect(self):
-        if config.hardware == "dt1260":
-            # Release the stale USB handle before reopening the device.
-            self.sdk_list = []
-            self.custom_packet_buffer_list = []
+        if self.sdk_list and not self.release_sdk_handles():
+            return False
+        self._configure_hardware()
         self.connection_error = None
         sdk_list = []
+        sdk_device_names = []
 
         if not config.IP:
             self.connection_error = "No digitizer address is configured"
             print(" ! " + self.connection_error)
             self.sdk_list = sdk_list
+            self.sdk_device_names = sdk_device_names
             return False
 
         for RJ45_port in config.IP:
@@ -105,19 +149,24 @@ class digitizer:
             if config.hardware == "R5560":
                 address = RJ45_port + ':8888'
                 device_names = ("board0", "board0list")
-            elif config.hardware == "dt1260":
+            elif config.hardware == "DT1260":
                 address = RJ45_port
                 device_names = ("board0",)
+                sdk_hardware_type = "DT1260".lower()
             else:
                 self.connection_error = f"Unsupported digitizer model: {config.hardware}"
                 print(" ! " + self.connection_error)
                 self.sdk_list = sdk_list
+                self.sdk_device_names = sdk_device_names
                 return False
+            if config.hardware == "R5560":
+                sdk_hardware_type = config.hardware
 
+            connected_device_names = []
             for device_name in device_names:
                 try:
                     result = sdk.AddNewDevice(
-                        address, config.hardware, config.registers_def_file, device_name
+                        address, sdk_hardware_type, config.registers_def_file, device_name
                     )
                 except Exception as error:
                     message = f"AddNewDevice failed for {address}: {error!r}"
@@ -129,10 +178,15 @@ class digitizer:
                     message = f"AddNewDevice failed for {address}: code {result}"
                     print(" ! " + message)
                     self.connection_error = self.connection_error or message
+                else:
+                    if device_name not in connected_device_names:
+                        connected_device_names.append(device_name)
 
             sdk_list.append(sdk)
+            sdk_device_names.append(connected_device_names)
 
         self.sdk_list = sdk_list
+        self.sdk_device_names = sdk_device_names
         if config.chatty and self.connection_error is None:
             library_version = sdk.GetLibraryVersion()
             print(f"{config.hardware} library version: {library_version}")
@@ -168,7 +222,7 @@ class digitizer:
             self.connection_error = "No register is available for the connection check"
             return False
 
-        if config.hardware == "dt1260":
+        if config.hardware == "DT1260":
             register_name = None
             for row in registers_table.rows:
                 name = row.get("name")
@@ -241,7 +295,7 @@ class digitizer:
                                     if config.chatty:
                                         err, value = self.sdk_list[i].GetRegister(path)
                                         print("Register set to {0}\n".format(value))
-            case "dt1260":
+            case "DT1260":
                 for i,RJ45_port in enumerate(config.IP):
                     for params in registers_table.rows: 
                         match params["type"]:
@@ -274,11 +328,11 @@ class digitizer:
         res = sdk.SetParameterInteger("board0:/MMCComponents/"+oscilloscope_channel+".trigger_level", round(scope_settings['threshold_slider']/self.mV_per_ADU+(2**self.ADC_bit_depth)/2))
         res = sdk.SetParameterString("board0:/MMCComponents/"+oscilloscope_channel+".trigger_mode",scope_settings['trigger_mode'])
         res = sdk.SetParameterInteger("board0:/MMCComponents/"+oscilloscope_channel+".trigger_channel",scope_settings['trig_ch'])
-        res = sdk.SetParameterInteger("board0:/MMCComponents/"+oscilloscope_channel+".pretrigger", 500 if config.hardware == "dt1260" else 500)
+        res = sdk.SetParameterInteger("board0:/MMCComponents/"+oscilloscope_channel+".pretrigger", 500 if config.hardware == "DT1260" else 500)
         res = sdk.SetParameterInteger("board0:/MMCComponents/"+oscilloscope_channel+".decimator", int(scope_settings['decimation_factor']))
         res = sdk.SetParameterString("board0:/MMCComponents/"+oscilloscope_channel+".acq_mode", "blocking")
-        #res = sdk.SetParameterInteger("board0:/MMCComponents/"+oscilloscope_channel+".timeout", 3000 if config.hardware == "dt1260" else 500)
-        res = sdk.SetParameterInteger("board0:/MMCComponents/"+oscilloscope_channel+".timeout", 500 if config.hardware == "dt1260" else 500)
+        #res = sdk.SetParameterInteger("board0:/MMCComponents/"+oscilloscope_channel+".timeout", 3000 if config.hardware == "DT1260" else 500)
+        res = sdk.SetParameterInteger("board0:/MMCComponents/"+oscilloscope_channel+".timeout", 500 if config.hardware == "DT1260" else 500)
         # allocate buffer for oscilloscope
         res, buf_osc = sdk.AllocateBuffer("board0:/MMCComponents/"+oscilloscope_channel)
         res_osc, buf_osc_local = sdk.ReadData("board0:/MMCComponents/"+oscilloscope_channel, buf_osc)
@@ -354,11 +408,11 @@ class digitizer:
         # called again at every acquisition start : without this the buffers allocated by the
         # previous acquisitions pile up in the list (and are leaked)
         self.custom_packet_buffer_list=[]
-        board_node = "board0" if config.hardware == "dt1260" else "board0list"
+        board_node = "board0" if config.hardware == "DT1260" else "board0list"
         for i,sdk in enumerate(self.sdk_list):
             sdk.SetParameterString(f"{board_node}:/MMCComponents/{self.custom_packet}.thread","false")
             sdk.SetParameterString(f"{board_node}:/MMCComponents/{self.custom_packet}.acq_mode","non-blocking")
-            if config.hardware == "dt1260":
+            if config.hardware == "DT1260":
                 sdk.SetParameterString(f"{board_node}:/MMCComponents/{self.custom_packet}.check_align_word", "check_align_word")
                 sdk.SetParameterString(f"{board_node}:/MMCComponents/{self.custom_packet}.data_processing", "decode")
             if config.chatty:
@@ -367,7 +421,7 @@ class digitizer:
             # Allocate CP buffer
             if config.chatty:
                 print("\n --- Allocating CP buffer:")
-            alloc_size = self.custom_packet_buffer_size if config.hardware == "dt1260" else self.custom_packet_buffer_size*10
+            alloc_size = self.custom_packet_buffer_size if config.hardware == "DT1260" else self.custom_packet_buffer_size*10
             res, buf_cus = sdk.AllocateBuffer(f"{board_node}:/MMCComponents/{self.custom_packet}", alloc_size)
             self.custom_packet_buffer_list.append(buf_cus)
             if config.chatty:
@@ -378,13 +432,13 @@ class digitizer:
                     print(" - CP buffer allocated successfully")
 
     def start_data_read_out(self):
-        board_node = "board0" if config.hardware == "dt1260" else "board0list"
+        board_node = "board0" if config.hardware == "DT1260" else "board0list"
         for i,sdk in enumerate(self.sdk_list):
             res = sdk.ExecuteCommand(f"{board_node}:/MMCComponents/{self.custom_packet}.start", "")
         return time.time()
 
     def stop_data_read_out(self):
-        board_node = "board0" if config.hardware == "dt1260" else "board0list"
+        board_node = "board0" if config.hardware == "DT1260" else "board0list"
         for i,sdk in enumerate(self.sdk_list):
             res = sdk.ExecuteCommand(f"{board_node}:/MMCComponents/{self.custom_packet}.stop", "")
         return time.time()
@@ -415,7 +469,7 @@ class digitizer:
         # Keep track of when each ReadData() call was performed.
         read_time_list = []
 
-        board_node = "board0" if config.hardware == "dt1260" else "board0list"
+        board_node = "board0" if config.hardware == "DT1260" else "board0list"
    
         # Read data from each connected SDK / board.
         for i, sdk in enumerate(self.sdk_list):
@@ -449,7 +503,7 @@ class digitizer:
             # at 125 MHz. It is split into two 32-bit words.
             for evt in range(valid):
 
-                if config.hardware == "dt1260":
+                if config.hardware == "DT1260":
                     word1 = buf.data[evt].row[1]
                     word2 = buf.data[evt].row[2]
                     energy_A = word2 & 0xFFFF
@@ -567,7 +621,7 @@ class digitizer:
     #     energy_A_list=[]
     #     energy_B_list=[]
     #     read_time_list=[]
-    #     board_node = "board0" if config.hardware == "dt1260" else "board0list"
+    #     board_node = "board0" if config.hardware == "DT1260" else "board0list"
     #     for i,sdk in enumerate(self.sdk_list):
     #         res_cus, buf = sdk.ReadData(f"{board_node}:/MMCComponents/{self.custom_packet}",self.custom_packet_buffer_list[i])
     #         read_time_list.append(time.time())
@@ -577,7 +631,7 @@ class digitizer:
     #             # hundred times per second, and console output would throttle the read-out
     #             print('######## Buffer size : '+ str(valid))
     #         for evt in range(valid):
-    #             if config.hardware == "dt1260":
+    #             if config.hardware == "DT1260":
     #                 word1 = buf.data[evt].row[1]
     #                 word2 = buf.data[evt].row[2]
     #                 energy_A = word2 & 0xFFFF

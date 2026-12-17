@@ -10,6 +10,8 @@ version="23.07.2026"
 
 import plotly.express as px
 import asyncio
+import importlib
+import re
 from nicegui import app,run,ui,html
 import numpy as np
 import time
@@ -76,6 +78,78 @@ if config.debug_mode:
 else:
     digitizer=caen.digitizer()
     DIGITIZER_CONNECTION_ERROR = digitizer.connection_error
+
+
+def persist_hardware_selection(model):
+    if model not in ("R5560", "DT1260"):
+        raise ValueError(f"Unsupported digitizer model: {model}")
+
+    config_path = config.__file__
+    with open(config_path, 'r', encoding='utf-8', newline='') as config_file:
+        source = config_file.read()
+
+    pattern = re.compile(
+        r'(?m)^([ \t]*hardware[ \t]*=[ \t]*)(["\'])(?:R5560|DT1260)\2'
+    )
+    matches = list(pattern.finditer(source))
+    if len(matches) != 1:
+        raise RuntimeError("Expected exactly one active hardware setting in config.py")
+
+    match = matches[0]
+    updated_source = (
+        source[:match.start()]
+        + match.group(1)
+        + repr(model)
+        + source[match.end():]
+    )
+    with open(config_path, 'w', encoding='utf-8', newline='') as config_file:
+        config_file.write(updated_source)
+
+
+def persist_register_filename(filename):
+    if config.hardware not in ("R5560", "DT1260"):
+        raise ValueError(f"Unsupported digitizer model: {config.hardware}")
+
+    config_path = config.__file__
+    with open(config_path, 'r', encoding='utf-8', newline='') as config_file:
+        source = config_file.read()
+
+    model_pattern = re.compile(
+        rf'(?ms)^[ \t]*case ["\']{re.escape(config.hardware)}["\']:[\s\S]*?'
+        rf'(?=^[ \t]*case ["\'](?:R5560|DT1260)["\']|\Z)'
+    )
+    model_matches = list(model_pattern.finditer(source))
+    if len(model_matches) != 1:
+        raise RuntimeError(
+            f"Expected exactly one {config.hardware} configuration block in config.py"
+        )
+
+    model_match = model_matches[0]
+    assignment_pattern = re.compile(
+        r'(?m)^([ \t]*register_filename[ \t]*=[ \t]*).*$'
+    )
+    assignments = list(assignment_pattern.finditer(model_match.group()))
+    if len(assignments) != 1:
+        raise RuntimeError(
+            f"Expected exactly one register_filename assignment for {config.hardware}"
+        )
+
+    assignment = assignments[0]
+    stored_filename = filename.replace('\\', '/')
+    updated_model = (
+        model_match.group()[:assignment.start()]
+        + assignment.group(1)
+        + repr(stored_filename)
+        + model_match.group()[assignment.end():]
+    )
+    updated_source = (
+        source[:model_match.start()]
+        + updated_model
+        + source[model_match.end():]
+    )
+    with open(config_path, 'w', encoding='utf-8', newline='') as config_file:
+        config_file.write(updated_source)
+    config.register_filename = stored_filename
     
 # Data saving folder creation 
 def check_data_folder(path):
@@ -1610,24 +1684,24 @@ def update_GUI_scope_settings():
     if config.chatty:  
         print("Update signal processing parameters in the oscilloscope menu of the GUI using the registers values present in the register menu of the GUI")
 
-    # Modif 10/12/2026 - JM for dt1260 compatibility 
+    # Modif 10/12/2026 - JM for DT1260 compatibility 
 
-    pfx = "REGFILE_0_" if config.hardware == "dt1260" else "PCFG_"
+    pfx = "REGFILE_0_" if config.hardware == "DT1260" else "PCFG_"
     
-    Trigger_Thresh.value=get_value(table.rows,'name', pfx+'TRG_THRS' if config.hardware == "dt1260" else pfx+'THRS','value')
+    Trigger_Thresh.value=get_value(table.rows,'name', pfx+'TRG_THRS' if config.hardware == "DT1260" else pfx+'THRS','value')
     #Trigger_Thresh.value=mV_per_ADU*get_value(table.rows,'name', 'PCFG_THRS','value')
     Trigger_Source.value=(Trigger_Source.options[(get_value(table.rows,'name', pfx+'TRG_SOURCE','value'))])
     Trigger_Mode.value=(Trigger_Mode.options[(get_value(table.rows,'name', pfx+'TRG_MODE','value'))])
-    Trigger_hysteresis.value=get_value(table.rows,'name', pfx+'TRG_HIST' if config.hardware == "dt1260" else pfx+'HIST','value')
-    Trigger_hold_off.value=(1E6/digitizer.ADC_sampling_freq)*get_value(table.rows,'name', pfx+'TRG_HOFF' if config.hardware == "dt1260" else pfx+'TRG_HOLD','value')
-    Trigger_output_width.value=(1E6/digitizer.ADC_sampling_freq)*get_value(table.rows,'name', pfx+'TRG_OUT_W' if config.hardware == "dt1260" else pfx+'TRG_W','value')
+    Trigger_hysteresis.value=get_value(table.rows,'name', pfx+'TRG_HIST' if config.hardware == "DT1260" else pfx+'HIST','value')
+    Trigger_hold_off.value=(1E6/digitizer.ADC_sampling_freq)*get_value(table.rows,'name', pfx+'TRG_HOFF' if config.hardware == "DT1260" else pfx+'TRG_HOLD','value')
+    Trigger_output_width.value=(1E6/digitizer.ADC_sampling_freq)*get_value(table.rows,'name', pfx+'TRG_OUT_W' if config.hardware == "DT1260" else pfx+'TRG_W','value')
     Gate_window.value =(1E6/digitizer.ADC_sampling_freq)*get_value(table.rows,'name', pfx+'GATE_W','value')
     polarity.value=(polarity.options[int(get_value(table.rows,'name',pfx+'POL','value'))])
     #offset.value=get_value(table.rows,'name', 'PCFG_RAWOFS','value')
-    offset_key = pfx+'OFFSET' if config.hardware == "dt1260" else pfx+'RAWOFS'
+    offset_key = pfx+'OFFSET' if config.hardware == "DT1260" else pfx+'RAWOFS'
     offset_val = get_value(table.rows,'name', offset_key,'value')
     offset.value=digitizer.mV_per_ADU*(offset_val if offset_val is not None else 0)
-    if config.hardware == "dt1260":
+    if config.hardware == "DT1260":
         analog_offset_val = get_value(table.rows, 'name', 'ANALOG_OFFSET', 'value')
         if analog_offset_val is not None:
             # Convert 12-bit DAC registry value (0-4095) to physical mV (-1000 to +1000 mV)
@@ -1635,8 +1709,8 @@ def update_GUI_scope_settings():
     # OFFSETS MENU TO BE MODIFIED SINCE OFFSETS SEEM TOP BE PER CHANNEL IN THIS FIRMWARE
     Probe_Selection.value=(Probe_Selection.options[(get_value(table.rows,'name',pfx+'PRB_SEL','value'))])
 
-    c11_key = pfx+'COEFF11' if config.hardware == "dt1260" else pfx+'C11'
-    cpz_key = pfx+'COEFFPZ' if config.hardware == "dt1260" else pfx+'CPZ'
+    c11_key = pfx+'COEFF11' if config.hardware == "DT1260" else pfx+'C11'
+    cpz_key = pfx+'COEFFPZ' if config.hardware == "DT1260" else pfx+'CPZ'
     c11_val = get_value(table.rows,'name', c11_key,'value')
     cpz_val = get_value(table.rows,'name', cpz_key,'value')
     c11_val = c11_val if c11_val is not None else 0
@@ -1705,24 +1779,24 @@ def registers_table_update():
                         row[key_to_modify]= hex(new_value)
         return None
 
-    # Modif 10/12/2026 - JM for dt1260 compatibility 
-    pfx = "REGFILE_0_" if config.hardware == "dt1260" else "PCFG_"
+    # Modif 10/12/2026 - JM for DT1260 compatibility 
+    pfx = "REGFILE_0_" if config.hardware == "DT1260" else "PCFG_"
     
-    set_value(table.rows,'name', pfx+'TRG_THRS' if config.hardware == "dt1260" else pfx+'THRS','value',(Trigger_Thresh.value))
+    set_value(table.rows,'name', pfx+'TRG_THRS' if config.hardware == "DT1260" else pfx+'THRS','value',(Trigger_Thresh.value))
     #set_value(table.rows,'name', 'PCFG_THRS','value',round(Trigger_Thresh.value/mV_per_ADU))
     set_value(table.rows,'name',  pfx+'TRG_SOURCE','value',(Trigger_Source.options.index(Trigger_Source.value)))
     set_value(table.rows,'name',  pfx+'TRG_MODE','value',(Trigger_Mode.options.index(Trigger_Mode.value)))
-    set_value(table.rows,'name', pfx+'TRG_HIST' if config.hardware == "dt1260" else pfx+'HIST','value',(Trigger_hysteresis.value))
-    set_value(table.rows,'name', pfx+'TRG_HOFF' if config.hardware == "dt1260" else pfx+'TRG_HOLD','value',round((Trigger_hold_off.value)/(1E6/digitizer.ADC_sampling_freq)))
-    set_value(table.rows,'name', pfx+'TRG_OUT_W' if config.hardware == "dt1260" else pfx+'TRG_W','value',round(Trigger_output_width.value/(1E6/digitizer.ADC_sampling_freq)))
+    set_value(table.rows,'name', pfx+'TRG_HIST' if config.hardware == "DT1260" else pfx+'HIST','value',(Trigger_hysteresis.value))
+    set_value(table.rows,'name', pfx+'TRG_HOFF' if config.hardware == "DT1260" else pfx+'TRG_HOLD','value',round((Trigger_hold_off.value)/(1E6/digitizer.ADC_sampling_freq)))
+    set_value(table.rows,'name', pfx+'TRG_OUT_W' if config.hardware == "DT1260" else pfx+'TRG_W','value',round(Trigger_output_width.value/(1E6/digitizer.ADC_sampling_freq)))
     set_value(table.rows,'name', pfx+'GATE_W','value',round(Gate_window.value/(1E6/digitizer.ADC_sampling_freq)))
     set_value(table.rows,'name', pfx+'POL','value',(polarity.options.index(polarity.value)))
     
     #set_value(table.rows,'name', 'PCFG_RAWOFS','value',(offset.value))
-    offset_key = pfx+'OFFSET' if config.hardware == "dt1260" else pfx+'RAWOFS'
+    offset_key = pfx+'OFFSET' if config.hardware == "DT1260" else pfx+'RAWOFS'
     safe_offset = offset.value if offset.value is not None else 0
     set_value(table.rows,'name', offset_key,'value',round(safe_offset/digitizer.mV_per_ADU))
-    if config.hardware == "dt1260":
+    if config.hardware == "DT1260":
         safe_analog_offset = analog_offset.value if analog_offset.value is not None else 0.0
         # Enforce physical hardware boundaries for DT1260 (2Vpp dynamic range)
         safe_analog_offset = max(-1000.0, min(1000.0, safe_analog_offset))
@@ -1746,11 +1820,11 @@ def registers_table_update():
     coeff21_h=hex(int(coeff21_d))
     coeff22_h=hex(int(coeff22_d))
 
-    c11_key = pfx+'COEFF11' if config.hardware == "dt1260" else pfx+'C11'
-    c12_key = pfx+'COEFF12' if config.hardware == "dt1260" else pfx+'C12'
-    c21_key = pfx+'COEFF21' if config.hardware == "dt1260" else pfx+'C21'
-    c22_key = pfx+'COEFF22' if config.hardware == "dt1260" else pfx+'C22'
-    cpz_key = pfx+'COEFFPZ' if config.hardware == "dt1260" else pfx+'CPZ'
+    c11_key = pfx+'COEFF11' if config.hardware == "DT1260" else pfx+'C11'
+    c12_key = pfx+'COEFF12' if config.hardware == "DT1260" else pfx+'C12'
+    c21_key = pfx+'COEFF21' if config.hardware == "DT1260" else pfx+'C21'
+    c22_key = pfx+'COEFF22' if config.hardware == "DT1260" else pfx+'C22'
+    cpz_key = pfx+'COEFFPZ' if config.hardware == "DT1260" else pfx+'CPZ'
 
     set_value(table.rows,'name', cpz_key,'value',pzcoeff2_d)
     set_value(table.rows,'name', c11_key,'value',coeff11_d)
@@ -1962,16 +2036,20 @@ with ui.row().classes('w-full no-wrap'):
             html.hr()
 
         with ui.row().classes('gap-6 no wrap '):
-            logo_1=ui.image('ILL_logo.png').classes('w-14 h-auto  object-contain top-3')
-            logo_2=ui.image('ESS_logo.png').classes('w-20 h-auto  object-contain top-3')
-            logo_3=ui.image('ISIS_logo.png').classes('w-20 h-auto  object-contain top-3')
-            logo_4=ui.image('FRMII_logo.png').classes('w-20 h-auto  object-contain top-3')
+            logo_1=ui.image('logos/ILL_logo.png').classes('w-14 h-auto  object-contain top-3')
+            logo_2=ui.image('logos/ESS_logo.png').classes('w-20 h-auto  object-contain top-3')
+            logo_3=ui.image('logos/ISIS_logo.png').classes('w-20 h-auto  object-contain top-3')
+            logo_4=ui.image('logos/FRMII_logo.png').classes('w-20 h-auto  object-contain top-3')
 
         
 
 # GUI tab selection
     with ui.row().classes('justify-end'):
         async def on_tab_change(event):
+            if DIGITIZER_RECONNECT_IN_PROGRESS and event.value != 'd':
+                tabs.value = 'd'
+                return
+
             if event.previous_value == 'a' and event.value != 'a':
                 live_mode_switch.value = False
                 if startToggleButton._state:
@@ -2429,7 +2507,7 @@ with ui.tab_panels(
                 polarity = ui.select(label='Polarity',options=["Positive","Negative"], value="Negative").classes('w-full')
                 #offset=ui.number(label='Offset [0-65535]', value=20000, format='%d').classes('w-full')
                 offset=ui.number(label='Offset [mV]', value=0, format='%.2f').classes('w-full')
-                if config.hardware == "dt1260":
+                if config.hardware == "DT1260":
                     analog_offset=ui.number(label='Analog Offset [mV]', value=0, min=-1000, max=1000, format='%.2f').classes('w-full')
                 html.b('Digital Filter')
                 Trigger_Thresh=ui.number(label='Filter threshold [0-'+str(2**digitizer.filter_output_bit_depth)+']', value=0, format='%d').classes('w-full')
@@ -3207,7 +3285,6 @@ with ui.tab_panels(
                     reset_acquisition_variables() 
                     tube_number.max = config.det.nb_of_tubes 
                     ui.notify(str(det_type.value) + " selected", timeout=0.2)
-                    digitizer.test()
                     return     
                 det_type = ui.select([det.name for det in detectors.list],label='Detector',value=config.det.name,on_change=det_type_change).classes('w-full no-wrap justify-center')
                 
@@ -3220,7 +3297,62 @@ with ui.tab_panels(
 
                 html.b('Digitizer')
                 shared_values = {"shared_value": "Initial Value"}
-                hardware_selec=ui.select(label='Model',options=["R5560","dt1260"], value=config.hardware).classes('w-full  no-wrap justify-center')
+                if not config.debug_mode:
+                    async def hardware_selection_changed(event):
+                        global DIGITIZER_CONNECTION_ERROR, DIGITIZER_RECONNECT_IN_PROGRESS
+                        if event.value == config.hardware:
+                            return
+
+                        reconnect_button.disable()
+                        DIGITIZER_RECONNECT_IN_PROGRESS = True
+                        try:
+                            persist_hardware_selection(event.value)
+                            released = await run.io_bound(digitizer.release_sdk_handles)
+                            if not released:
+                                persist_hardware_selection(config.hardware)
+                                raise RuntimeError(
+                                    digitizer.connection_error
+                                    or "Could not release the current digitizer SDK"
+                                )
+                            importlib.reload(config)
+
+                            hardware_selec.value = config.hardware
+                            firmware_selec.options = config.firmware_options
+                            firmware_selec.value = config.firmware
+                            firmware_selec.update()
+                            regs_def_file_selec.value = config.registers_def_file
+                            set_current_register_file(config.register_filename)
+                            det_type.value = config.det.name
+                            serial_number.value = config.det.SN
+                            tube_number.max = config.det.nb_of_tubes
+                            DIGITIZER_CONNECTION_ERROR = None
+                        except (ImportError, OSError, RuntimeError, SyntaxError, ValueError) as error:
+                            hardware_selec.value = config.hardware
+                            ui.notify(
+                                f'Could not switch digitizer model: {error}',
+                                type='negative',
+                            )
+                            return
+                        finally:
+                            DIGITIZER_RECONNECT_IN_PROGRESS = False
+                            reconnect_button.enable()
+
+                        await reconnect_digitizer()
+                        if DIGITIZER_CONNECTION_ERROR is None:
+                            ui.navigate.reload()
+
+                    hardware_selec=ui.select(
+                        label='Model',
+                        options={"R5560": "R5560", "DT1260": "DT1260"},
+                        value=config.hardware,
+                        on_change=hardware_selection_changed,
+                    ).classes('w-full  no-wrap justify-center')
+                else:
+                    hardware_selec=ui.select(
+                        label='Model',
+                        options={"R5560": "R5560", "DT1260": "DT1260"},
+                        value=config.hardware,
+                    ).classes('w-full  no-wrap justify-center').disable()
                 firmware_selec=ui.select(label='Firmware',options=config.firmware_options, value=config.firmware).classes('w-full  no-wrap justify-center')
                 regs_def_file_selec=ui.input(label='Registers definition filename', value=config.registers_def_file).classes('w-full  no-wrap justify-center')
                 if not config.debug_mode:
@@ -3230,41 +3362,169 @@ with ui.tab_panels(
                         DIGITIZER_RECONNECT_IN_PROGRESS = True
                         try:
                             connected = await run.io_bound(digitizer.reconnect)
+                            if connected:
+                                new_rows, new_columns = openRegisterFile(
+                                    config.register_filename
+                                )
+                                reg_rows[:] = new_rows
+                                reg_columns[:] = new_columns
+                                table.rows = list(new_rows)
+                                table.columns = reg_columns
+                                table.update()
+                                set_current_register_file(config.register_filename)
+                                await run.io_bound(digitizer.set_registers, table)
+                                DIGITIZER_CONNECTION_ERROR = None
+                                update_digitizer_notification(True)
+                            else:
+                                DIGITIZER_CONNECTION_ERROR = digitizer.connection_error
+                                update_digitizer_notification(False)
                         finally:
                             DIGITIZER_RECONNECT_IN_PROGRESS = False
                             reconnect_button.enable()
-
-                        if connected:
-                            DIGITIZER_CONNECTION_ERROR = None
-                            update_digitizer_notification(True)
-                        else:
-                            DIGITIZER_CONNECTION_ERROR = digitizer.connection_error
-                            update_digitizer_notification(False)
 
                     reconnect_button = ui.button(
                         'Reconnect to digitizer', on_click=reconnect_digitizer
                     ).classes('w-full')
 
             with ui.column().classes('w-1/4  no-wrap justify-center'):
-                register_filename=ui.input(label='Registers settings filename', value=config.register_filename,
-                validation={'Input too long': lambda value: len(value) < 50}).classes('w-full')
+                ui.label('Current register file')
+                current_register_file_label = ui.label(
+                    os.path.basename(config.register_filename)
+                ).classes('w-full')
+
+                def set_current_register_file(filename):
+                    current_register_file_label.text = os.path.basename(filename)
+
+                def register_settings_directory():
+                    return os.path.join('registers_txt_files', config.hardware)
+
+                def register_settings_path(filename):
+                    filename = os.path.basename((filename or '').strip())
+                    if not filename:
+                        ui.notify('Enter a register filename', type='negative')
+                        return None
+                    if not filename.lower().endswith('.txt'):
+                        filename += '.txt'
+                    return os.path.join(register_settings_directory(), filename)
 
                 def openRegisterFile_button_on_click():
-                    reg_rows,reg_columns=openRegisterFile(register_filename.value)
-                    refresh_table(reg_rows)
-                    ui.notification("Register file "+ register_filename.value + " opened !",timeout=1)
+                    directory = register_settings_directory()
+                    try:
+                        files = sorted(
+                            filename
+                            for filename in os.listdir(directory)
+                            if filename.lower().endswith('.txt')
+                            and os.path.isfile(os.path.join(directory, filename))
+                        )
+                    except OSError as error:
+                        ui.notify(f'Could not list register files: {error}', type='negative')
+                        return
+                    if not files:
+                        ui.notify(f'No .txt register files found in {directory}', type='negative')
+                        return
+
+                    open_register_file_select.options = files
+                    current_filename = current_register_file_label.text
+                    open_register_file_select.value = (
+                        current_filename if current_filename in files else files[0]
+                    )
+                    open_register_file_select.update()
+                    open_register_dialog.open()
+
+                async def open_selected_register_file():
+                    global DIGITIZER_CONNECTION_ERROR
+                    path = register_settings_path(open_register_file_select.value)
+                    if path is None:
+                        return
+                    if not os.path.isfile(path):
+                        ui.notify(f'Register file not found: {path}', type='negative')
+                        return
+
+                    new_rows, new_columns = openRegisterFile(path)
+                    reg_rows[:] = new_rows
+                    reg_columns[:] = new_columns
+                    table.rows = list(new_rows)
+                    table.columns = reg_columns
+                    table.update()
+                    update_GUI_scope_settings()
+                    set_current_register_file(path)
+                    open_register_dialog.close()
+
+                    if not config.debug_mode:
+                        connected = await run.io_bound(
+                            digitizer.check_connection, table
+                        )
+                        if not connected:
+                            DIGITIZER_CONNECTION_ERROR = digitizer.connection_error
+                            update_digitizer_notification(False)
+                            ui.notify(
+                                f'Register file opened, but digitizer registers could not be updated: {digitizer.connection_error}',
+                                type='negative',
+                            )
+                            return
+                        DIGITIZER_CONNECTION_ERROR = None
+                        update_digitizer_notification(True)
+
+                    await run.io_bound(digitizer.set_registers, table)
+                    ui.notification(
+                        f'Register file {path} opened and applied !', timeout=1
+                    )
 
                 def saveRegisterFile():
+                    save_register_filename_input.value = ''
+                    save_register_dialog.open()
+
+                def save_selected_register_file():
+                    path = register_settings_path(save_register_filename_input.value)
+                    if path is None:
+                        return
+                    if os.path.exists(path):
+                        ui.notify(
+                            f'{path} already exists; choose a new filename',
+                            type='negative',
+                        )
+                        return
                     table.update()
                     reg_items = ['name', 'type', 'address', 'value']
-                    with open(register_filename.value, 'w', newline='') as csvfile:
-                        writer = csv.writer(csvfile,delimiter=';')
-                        writer.writerows([reg_items])
-                        [writer.writerows([table.rows[n].values()]) for n in range(np.size(table.rows))]
-                    ui.notification("Register file "+ register_filename.value + " saved !",timeout=1)
+                    try:
+                        with open(path, 'w', newline='') as csvfile:
+                            writer = csv.writer(csvfile,delimiter=';')
+                            writer.writerows([reg_items])
+                            writer.writerows([
+                                [row.get(item, '') for item in reg_items]
+                                for row in table.rows
+                            ])
+                        persist_register_filename(path)
+                    except (OSError, RuntimeError, ValueError) as error:
+                        ui.notify(
+                            f'Could not save register file or update config.py: {error}',
+                            type='negative',
+                        )
+                        return
+                    set_current_register_file(path)
+                    save_register_dialog.close()
+                    ui.notification("Register file "+ path + " saved !",timeout=1)
                 
-                open_regs_file_button=ui.button(text='open register file',on_click=lambda:openRegisterFile_button_on_click()).classes('w-full')
-                save_regs_file_button=ui.button(text='save register file',color='red',on_click=lambda:saveRegisterFile()).classes('w-full')
+                with ui.dialog() as open_register_dialog, ui.card():
+                    ui.label('Select a register file')
+                    open_register_file_select = ui.select(
+                        [], label='Register file'
+                    ).classes('w-full')
+                    with ui.row().classes('w-full justify-end'):
+                        ui.button('Open', on_click=open_selected_register_file)
+                        ui.button('Cancel', on_click=open_register_dialog.close)
+
+                with ui.dialog() as save_register_dialog, ui.card():
+                    ui.label('Save register file')
+                    save_register_filename_input = ui.input(
+                        label='New filename'
+                    ).classes('w-full')
+                    with ui.row().classes('w-full justify-end'):
+                        ui.button('Save', on_click=save_selected_register_file)
+                        ui.button('Cancel', on_click=save_register_dialog.close)
+
+                open_regs_file_button=ui.button(text='open register file',on_click=openRegisterFile_button_on_click).classes('w-full')
+                save_regs_file_button=ui.button(text='save register file',color='red',on_click=saveRegisterFile).classes('w-full')
 
 
                 #port_selec=ui.select(label='Port',options=["eth","usb"], value="eth").classes('w-full')
@@ -3306,6 +3566,7 @@ with ui.tab_panels(
                                 if len(row) == 5:
                                     row.pop(3)  # L'index 3 correspond au quatrième élément 
                                 reg_dict={reg_items[index]:value for index,value in enumerate(row)}
+                                reg_dict['id'] = len(reg_rows)
                                 reg_rows.append(reg_dict)
                             
                     except FileNotFoundError:
